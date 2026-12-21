@@ -1,0 +1,43 @@
+# 监控栈：Prometheus + Grafana（可选叠加）
+#
+#   docker-compose --env-file .env.local \
+#     -f docker-compose.yml -f docker-compose.app.yml -f docker-compose.monitoring.yml up -d
+#
+# 访问：
+#   Prometheus → http://localhost:9090
+#   Grafana    → http://localhost:3002 （admin / admin）
+services:
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: nuke_agent_prometheus
+    restart: unless-stopped
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: nuke_agent_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3002:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  prometheus_data:
+  grafana_data:

@@ -1,0 +1,11 @@
+# CI 轻量依赖：用于跑「鉴权 / RBAC / Token 生命周期」相关单测（不含 torch/transformers 等重型依赖）
+fastapi>=0.110
+pydantic>=2.6
+pydantic-settings>=2.0
+sqlalchemy[asyncio]>=2.0
+asyncpg>=0.29
+python-jose[cryptography]>=3.4.0,<4
+bcrypt>=4.0
+httpx>=0.27
+mcp>=1.2.0
+duckduckgo-search>=6.0.0

@@ -1,0 +1,11 @@
+# Ruff 配置：先启用不会误报的「语法/解析错误」类规则（E9）作为硬门禁；
+# 更严格的规则集（F401/F841 等）可在清理历史代码后逐步开启。
+target-version = "py311"
+line-length = 120
+
+[lint]
+select = ["E9"]
+
+exclude = [
+    "frontend",
+]

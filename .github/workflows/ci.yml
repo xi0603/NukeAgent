@@ -1,0 +1,125 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  syntax-and-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install lightweight CI deps (fastapi/sqlalchemy/jose for auth tests)
+        run: pip install -r requirements-ci.txt
+
+      - name: Syntax check (all backend / scripts)
+        run: python -m compileall -q backend scripts
+
+      - name: Lint (ruff - syntax/parse errors)
+        run: |
+          pip install ruff -q
+          ruff check backend scripts tests
+
+      - name: Security scan (bandit, high severity — blocking)
+        run: |
+          pip install bandit -q
+          bandit -r backend -lll -q
+
+      - name: Dependency audit (pip-audit on CI deps — blocking)
+        run: |
+          pip install pip-audit -q
+          pip-audit -r requirements-ci.txt
+
+      - name: Type check (mypy, soft)
+        continue-on-error: true
+        run: |
+          pip install mypy -q
+          mypy backend/core/circuit_breaker.py backend/core/cost_guard.py --ignore-missing-imports || true
+
+      - name: Unit tests (stdlib + API 权限/Token 测试；缺依赖用例自动 skip)
+        env:
+          DB_USER: ci
+          DB_PASSWORD: ci
+          DEEPSEEK_API_KEY: ci
+          JWT_SECRET_KEY: ci-test-secret
+        run: python -m unittest discover -s tests -v
+
+      - name: Offline eval gate (golden datasets)
+        run: python -m backend.eval.cli --suite all --mode offline --gate
+
+      - name: Validate dashboards / compose files
+        run: |
+          python -c "import json; json.load(open('deploy/grafana/dashboards/nukeagent-overview.json'))"
+          pip install pyyaml -q
+          python -c "
+          import yaml
+          for f in ['docker-compose.yml','docker-compose.app.yml','docker-compose.monitoring.yml','deploy/prometheus/prometheus.yml']:
+              yaml.safe_load(open(f))
+          print('yaml ok')
+          "
+
+  import-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install light runtime deps and import the whole app
+        env:
+          DB_USER: ci
+          DB_PASSWORD: ci
+          DEEPSEEK_API_KEY: ci
+          JWT_SECRET_KEY: ci-test-secret-0123456789abcdef
+        run: |
+          pip install -r requirements-light.txt -q
+          python -c "import backend.main; print('backend.main import OK')"
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install & build frontend (vue-tsc + vite build)
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+  # 真实 Agent 评测：需要完整环境（PostgreSQL + Milvus + DeepSeek Key + 本地模型）。
+  # 在仓库 Variables 里设置 ENABLE_AGENT_EVAL=true，并在 Secrets 配好下列变量后才会执行；
+  # 默认不阻塞普通 PR。也可以本地执行：
+  #   python -m backend.eval.cli --suite all --mode agent --gate --operator-id <真实运行人员UUID>
+  agent-eval:
+    if: ${{ vars.ENABLE_AGENT_EVAL == 'true' }}
+    runs-on: ubuntu-latest
+    needs: syntax-and-unit-tests
+    env:
+      DB_HOST: ${{ secrets.EVAL_DB_HOST }}
+      DB_PORT: ${{ secrets.EVAL_DB_PORT }}
+      DB_NAME: ${{ secrets.EVAL_DB_NAME }}
+      DB_USER: ${{ secrets.EVAL_DB_USER }}
+      DB_PASSWORD: ${{ secrets.EVAL_DB_PASSWORD }}
+      MILVUS_HOST: ${{ secrets.EVAL_MILVUS_HOST }}
+      MILVUS_PORT: ${{ secrets.EVAL_MILVUS_PORT }}
+      DEEPSEEK_API_KEY: ${{ secrets.EVAL_DEEPSEEK_API_KEY }}
+      JWT_SECRET_KEY: ${{ secrets.EVAL_JWT_SECRET_KEY || 'ci-agent-eval' }}
+      MCP_API_TOKEN: ${{ secrets.EVAL_MCP_API_TOKEN || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install full dependencies
+        run: pip install -r requirements.txt
+      - name: Real Agent eval gate
+        run: python -m backend.eval.cli --suite all --mode agent --gate --operator-id "${{ vars.EVAL_OPERATOR_ID }}"

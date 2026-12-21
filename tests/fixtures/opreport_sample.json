@@ -1,0 +1,29 @@
+{
+    "raw_text": "值班运行报告\n运行人员：李强（工号 22031，值别：甲值）\n值班岗位：主控操纵员\n2025-06-01 白班值班日志\n\n一、运行工况概述\n本班机组保持 100% FP 满功率稳定运行，一回路平均温度 310℃，压力 15.5MPa，二回路主蒸汽压力 6.7MPa。\n\n二、主要操作\n1. 03:20 主泵 RCP001PO 因控制回路故障跳闸，触发反应堆自动降功率。按《主泵跳闸事故处理规程》执行响应，手动启动备用主泵，3 秒内恢复主泵运行，一回路压力最低降至 14.8MPa，未触及保护整定值。\n2. 10:05 执行定期试验 PT-302（安全注入系统部分通道试验），结果合格。\n\n三、异常与缺陷\n主泵跳闸原因已查明为控制电缆端子松动，已开缺陷单并通知检修。\n\n四、交接班事项\n向夜班值长移交：主泵跳闸事件已处理完毕，机组恢复稳定，相关记录已录入值班日志。",
+    "structured": {
+        "operator_name": "李强",
+        "employee_no": "22031",
+        "shift_group": "甲值",
+        "shift_post": "主控操纵员",
+        "licenses": [
+            {"license_type": "RO 操纵员执照", "scope": "压水堆", "validity": "2024.01-2026.01"}
+        ],
+        "authorizations_raw": "反应堆控制、专设安全设施操作",
+        "authorizations": ["反应堆控制", "专设安全设施操作"],
+        "events": [
+            {"event_name": "主泵跳闸处置", "role": "主控操纵员", "time": "2025-06-01 03:20",
+             "systems": ["RCP"], "description": "主泵跳闸后按规程响应，启动备用主泵恢复运行",
+             "quantified": ["一回路压力 15.5MPa", "最低降至 14.8MPa", "3 秒内恢复"]}
+        ],
+        "shift_records": [
+            {"shift": "白班", "post": "主控操纵员", "duration": "2025-06-01",
+             "systems": ["RCP", "SIS"], "description": "机组满功率稳定运行，执行定期试验"}
+        ],
+        "certifications": [],
+        "report_summary": "本班机组满功率稳定运行，处置主泵跳闸事件一次"
+    },
+    "dimension_scores": [],
+    "issues": [],
+    "weighted_score": 0,
+    "summary": null
+}

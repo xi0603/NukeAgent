@@ -1,0 +1,341 @@
+# backend/core/retry.py
+# 三层兜底机制：自动重试 → Agent 级降级 → 系统级兜底
+
+import asyncio                                   # 异步：用于超时控制和等待
+import inspect
+import random                                    # 退避抖动
+from functools import wraps                      # @wraps：装饰器里保留原函数的名字/文档
+from typing import Callable, Any, Optional       # 类型注解：可调用对象 / 任意 / 可选
+
+from backend.core.circuit_breaker import get_circuit_breaker
+from backend.core.exceptions import (            # 引入 3.3 定义的异常（已去掉 Judge0 的 Sandbox 异常）
+    LLMAPIError,
+    MilvusConnectionError,
+    InvalidInputError,
+    AuthenticationError,
+    ConcurrencyLimitError,
+    RateLimitExceeded,
+    CircuitOpenError,
+)
+from backend.core.logger import get_logger,configure_logging
+logger = get_logger(__name__)
+
+# ── 异常分类 ───────────────────────────────────────────────
+# 可重试：多半是短暂故障（网络抖动、超时），重试一下可能就好
+RETRYABLE_ERRORS = (
+    LLMAPIError,
+    MilvusConnectionError,
+    TimeoutError,
+    ConnectionError,
+)
+# 不可重试：重试也没用（输入非法、认证失败、被并发/限流拒绝），应立即抛出
+NON_RETRYABLE_ERRORS = (
+    InvalidInputError,
+    AuthenticationError,
+    ConcurrencyLimitError,
+    RateLimitExceeded,
+)
+
+MAX_RETRIES = 2                  # 最多重试 2 次（加上首次 = 共 3 次尝试）
+RETRY_DELAYS = [1.0, 2.0]        # 指数退避基数（秒），实际等待 = base × random(0.8, 1.2) 抖动
+TIMEOUT_PER_ATTEMPT = 120.0       # 单次调用超时上限（秒）
+TOTAL_DEADLINE = 60.0             # 默认总 deadline（同步对话）；后台重任务由调用方传更大值（settings.retry_job_total_deadline_seconds）
+
+# OpenAI SDK / httpx 的真实网络异常类名（不 import 第三方库，按「模块名 + 类名」识别，含 cause 链）
+_OPENAI_RETRYABLE_NAMES = {
+    "APITimeoutError", "APIConnectionError", "RateLimitError",
+    "InternalServerError", "ServiceUnavailableError", "OverloadedError",
+}
+_HTTP_RETRYABLE_NAMES = {
+    "TimeoutException", "ConnectTimeout", "ReadTimeout", "WriteTimeout", "PoolTimeout",
+    "ConnectError", "ReadError", "WriteError", "RemoteProtocolError", "NetworkError",
+}
+
+
+def is_retryable_error(exc: BaseException) -> bool:
+    """判断异常是否属于「瞬时/可重试」故障。
+
+    retry.py 之前只认自定义 LLMAPIError，但 langchain-openai 实际抛的是
+    openai.APITimeoutError / APIConnectionError / RateLimitError 等——这些是普通 Exception，
+    会导致重试/降级/熔断全部不触发。这里按 MRO + __cause__ 链识别它们。
+    """
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, RETRYABLE_ERRORS):
+            return True
+        if isinstance(cur, NON_RETRYABLE_ERRORS):
+            return False
+        mod = (type(cur).__module__ or "").lower()
+        name = type(cur).__name__
+        if mod.startswith("openai") and name in _OPENAI_RETRYABLE_NAMES:
+            return True
+        if (mod.startswith("httpx") or mod.startswith("httpcore") or mod.startswith("anyio")) \
+                and name in _HTTP_RETRYABLE_NAMES:
+            return True
+        cur = getattr(cur, "__cause__", None) or getattr(cur, "__context__", None)
+    return False
+
+
+def _resolve_total_deadline(override: Optional[float]) -> float:
+    if override is not None:
+        return float(override)
+    try:
+        from backend.config import get_settings
+        val = float(getattr(get_settings(), "retry_total_deadline_seconds", TOTAL_DEADLINE) or TOTAL_DEADLINE)
+        return val if val > 0 else TOTAL_DEADLINE
+    except Exception:
+        return TOTAL_DEADLINE
+
+
+def _backoff_delay(attempt: int) -> float:
+    """指数退避 + 抖动：RETRY_DELAYS 为基础序列，超出部分按 2 倍递增；±20% 抖动防止惊群。"""
+    if attempt < len(RETRY_DELAYS):
+        base = float(RETRY_DELAYS[attempt])
+    elif RETRY_DELAYS:
+        base = float(RETRY_DELAYS[-1]) * (2 ** (attempt - len(RETRY_DELAYS) + 1))
+    else:
+        base = 0.0
+    if base <= 0:
+        return 0.0
+    return base * random.uniform(0.8, 1.2)
+
+
+def with_retry(agent_type: str = "", before_retry: Optional[Callable] = None,
+               total_deadline: Optional[float] = None):
+    """三层兜底装饰器工厂。给异步函数套上「重试 → 降级 → 系统兜底」三层保护。
+
+    用法：
+        @with_retry(agent_type="qa")
+        async def _invoke():
+            return await graph.ainvoke(state, config=config)
+
+    稳定性补强：
+        · 熔断器（按 Agent）：下游持续故障时快速失败，不再每次都重试
+        · 指数退避 + 抖动
+        · 总 deadline：默认取 settings.retry_total_deadline_seconds（同步 60s）；
+          后台重任务通过 total_deadline 显式传更大值（如 900s）
+        · 可重试判定用 is_retryable_error()：覆盖 OpenAI SDK / httpx 真实网络异常
+    """
+    def decorator(func: Callable) -> Callable:       # 中间层：接收被装饰的函数
+        @wraps(func)                                 # 保留原函数的元信息（名字、docstring）
+        async def wrapper(*args, **kwargs) -> Any:   # 最内层：真正的执行逻辑
+
+            # ── 第一层：自动重试（带熔断 + 退避 + 总 deadline）──
+            last_error: Optional[Exception] = None
+            loop = asyncio.get_running_loop()
+            effective_deadline = _resolve_total_deadline(total_deadline)
+            deadline = loop.time() + effective_deadline
+            breaker = get_circuit_breaker(f"agent:{agent_type or 'default'}")
+
+            for attempt in range(MAX_RETRIES + 1):   # 循环 3 次：attempt = 0, 1, 2
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    last_error = TimeoutError(f"total deadline {effective_deadline}s exceeded")
+                    logger.error("retry.total_deadline_exceeded", agent_type=agent_type,
+                                 deadline=effective_deadline)
+                    break
+
+                if not breaker.allow_request():
+                    last_error = CircuitOpenError(f"circuit open: {breaker.name}")
+                    logger.warning("retry.circuit_open", agent_type=agent_type, breaker=breaker.name)
+                    break
+
+                try:
+                    # 单次超时不超过剩余总预算
+                    result = await asyncio.wait_for(
+                        func(*args, **kwargs),
+                        timeout=min(TIMEOUT_PER_ATTEMPT, remaining),
+                    )
+                    breaker.record_success()
+                    if attempt > 0:                  # 重试后成功
+                        logger.info("retry.succeeded", agent_type=agent_type, attempt=attempt + 1)
+                    return result                    # 成功，直接返回，结束
+
+                except NON_RETRYABLE_ERRORS as e:    # 不可重试异常：立即抛出，不再重试
+                    breaker.record_neutral()
+                    logger.warning("retry.non_retryable_error", agent_type=agent_type, error=str(e))
+                    raise                            # 原样抛出，交给上层处理
+
+                except Exception as e:               # 统一判定：瞬时故障（含 OpenAI/httpx 异常）才重试
+                    if not is_retryable_error(e):
+                        # 未知异常（多半是代码 bug / 依赖缺字段）：不计入熔断、不伪装降级，直接抛出
+                        breaker.record_neutral()
+                        logger.error(
+                            "retry.unexpected_error", agent_type=agent_type,
+                            error_type=type(e).__name__, error=str(e), exc_info=True,
+                        )
+                        raise
+                    breaker.record_failure()
+                    last_error = e
+                    if attempt < MAX_RETRIES:        # 还没到上限：指数退避 + 抖动后重试
+                        delay = _backoff_delay(attempt)
+                        remaining_after = deadline - loop.time()
+                        if remaining_after <= 0:
+                            logger.error("retry.total_deadline_exceeded", agent_type=agent_type,
+                                         deadline=effective_deadline)
+                            break
+                        delay = min(delay, remaining_after)
+                        logger.warning(
+                            "retry.attempt_failed", agent_type=agent_type,
+                            attempt=attempt + 1, max_retries=MAX_RETRIES,
+                            delay=round(delay, 3), error=str(e),
+                        )
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        # 重试前钩子：调用方可用它清理「上一次半途写入检查点的状态」（如避免消息重复追加）
+                        if before_retry is not None:
+                            try:
+                                hook_result = before_retry()
+                                if inspect.isawaitable(hook_result):
+                                    await hook_result
+                            except Exception as hook_err:
+                                logger.warning("retry.before_retry_failed",
+                                               agent_type=agent_type, error=str(hook_err))
+                    else:                            # 到上限了：记录失败，跳出循环去降级
+                        logger.error("retry.all_attempts_failed", agent_type=agent_type, error=str(e))
+
+            # ── 第二层：Agent 级降级 ──────────────────────
+            try:
+                fallback_result = await AgentFallbackHandler.handle(  # 按 agent_type 找降级策略
+                    agent_type=agent_type, original_error=last_error,
+                )
+                logger.info("retry.fallback_succeeded", agent_type=agent_type)
+                return fallback_result               # 降级成功，返回降级结果
+            except Exception as fallback_error:      # 连降级都失败
+                logger.error("retry.fallback_failed", agent_type=agent_type, error=str(fallback_error))
+
+            # ── 第三层：系统级兜底 ────────────────────────
+            logger.error("retry.system_fallback", agent_type=agent_type, original_error=str(last_error))
+            return _system_fallback_response(agent_type)  # 最后的保底，永远不会再失败
+        return wrapper
+    return decorator
+
+
+
+class AgentFallbackHandler:
+    """第二层降级：各 Agent 的专项降级策略（尽量保留核心功能，退化为更简单的实现）。"""
+
+    @classmethod
+    async def handle(cls, agent_type: str, original_error: Exception) -> Any:
+        """根据 agent_type 选择对应的降级策略。"""
+        fallback_map = {                              # 类型 → 降级方法 的映射表（键须与 AgentType.value 一致）
+            "qa":               cls._qa_fallback,
+            "safety_exam":      cls._safety_exam_fallback,
+            "opreport":           cls._opreport_fallback,
+            "interview":        cls._interview_fallback,
+        }
+        handler = fallback_map.get(agent_type)        # 查表
+        if handler:
+            return await handler()
+        raise original_error                          # 没有对应降级策略，原样抛出（交给系统兜底）
+
+    @classmethod
+    async def _qa_fallback(cls) -> dict:
+        """问答降级：知识库或模型不可用，返回提示语。"""
+        logger.info("fallback.qa_service_unavailable")
+        return {
+            "fallback_used": True,
+            "content": "⚠️ 知识库检索暂时不可用，请稍后重试或直接联系考官提问。",
+            "structured_output": None,
+        }
+
+    @classmethod
+    async def _safety_exam_fallback(cls) -> dict:
+        """安全生产月考核降级：批改服务不可用，提示提交已保存、稍后查看。"""
+        logger.info("fallback.safety_exam_service_unavailable")
+        return {
+            "fallback_used": True,
+            "content": "安全生产月考核服务暂时不可用，您的提交已保存，待服务恢复后请稍后查看或联系考官。",
+            "structured_output": None,
+        }
+
+    @classmethod
+    async def _opreport_fallback(cls) -> dict:
+        """运行报告审查降级：提示服务不可用 / 检查文件。"""
+        logger.info("fallback.opreport_service_unavailable")
+        return {
+            "fallback_used": True,
+            "content": "运行报告审查服务暂时不可用，请稍后重试。如持续失败，请检查上传的 PDF 文件是否完整。",
+            "structured_output": None,
+        }
+
+    @classmethod
+    async def _interview_fallback(cls) -> dict:
+        """答辩降级：跳过深度分析，返回基础反馈。"""
+        logger.info("fallback.interview_basic_feedback")
+        return {
+            "fallback_used": True,
+            "content": "答辩评估服务暂时不可用，已记录本次答辩对话，请稍后查看报告。",
+            "structured_output": None,
+        }
+
+
+def _system_fallback_response(agent_type: str) -> dict:
+    """第三层：系统级兜底。所有降级都失败后返回它，保证用户始终能收到响应。"""
+    content = fallback_message(agent_type)            # 按 agent_type 给不同的友好提示
+    return {
+        "messages": [],
+        "content": content,
+        "fallback_used": True,
+        "system_fallback": True,                      # 标记：走到了最后一层系统兜底
+        "structured_output": None,
+    }
+
+
+_FALLBACK_MESSAGES = {
+    "qa":          "非常抱歉，规程问答服务暂时不可用，请稍后再试，或直接联系考官提问。",
+    "safety_exam": "非常抱歉，安全生产月考核服务暂时不可用，您的提交已保存，待服务恢复后将自动处理。",
+    "opreport":    "非常抱歉，运行报告审查服务暂时不可用，请稍后重新上传。",
+    "interview":   "非常抱歉，执照答辩服务暂时不可用，请稍后重新开始。",
+}
+
+
+def fallback_message(agent_type: str) -> str:
+    """返回某 Agent 的统一降级文案（with_retry 系统兜底与流式降级共用）。"""
+    return _FALLBACK_MESSAGES.get(agent_type, "服务暂时不可用，请稍后再试。")
+if __name__ == '__main__':
+    RETRY_DELAYS = [0.0, 0.0]  # 测试时把等待时间清零，不用真等 1s/3s
+    configure_logging()
+    calls = {"n": 0}
+
+    # ── ① 正常成功 ──────────────────────────────────────────────
+    @with_retry(agent_type="qa")
+    async def ok():
+        return "success"
+    # # ── ② 重试后成功 ────────────────────────────────────────────
+    @with_retry(agent_type="qa")
+    async def fail_twice_then_ok():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise LLMAPIError("网络抖动")
+        return "recovered"
+
+    # # ── ③ 不可重试异常立即抛出 ──────────────────────────────────
+    @with_retry(agent_type="qa")
+    async def non_retryable():
+        raise InvalidInputError("输入非法")
+
+
+    # ── ④ 三次全败 + 无降级策略 → 第三层系统兜底 ────────────────
+    @with_retry(agent_type="")  # 空 agent_type → fallback_map 里找不到 → 直接系统兜底
+    async def always_fail():
+        raise LLMAPIError("一直失败")
+
+
+    # ── ⑤ 三次全败 + 有降级策略 → 第二层 Agent 降级 ─────────────
+    # 以 qa 为代表；opreport / interview / safety_exam 结构完全相同
+    @with_retry(agent_type="qa")
+    async def qa_node_always_fail():
+        raise LLMAPIError("Milvus 连接超时")
+
+
+    async def main():
+        # result = await ok()
+        # result = await fail_twice_then_ok()
+        # result = await non_retryable()
+        # result = await always_fail()
+        result = await qa_node_always_fail()
+        print(f'result-->{result}')
+    asyncio.run(main())

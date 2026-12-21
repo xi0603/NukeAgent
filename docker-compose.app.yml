@@ -1,0 +1,63 @@
+# 应用层叠加编排：在基础设施（docker-compose.yml）之上起 api + frontend
+#
+#   docker-compose --env-file .env.local -f docker-compose.yml -f docker-compose.app.yml up -d
+#
+# 说明：
+#   - 容器内访问 postgres / milvus 用服务名 + 容器端口（不是宿主机映射端口）
+#   - .env.local 里的 DB_HOST=localhost 等会被这里 environment 覆盖
+#   - models/ 以只读卷挂载（模型权重大，不进镜像）
+services:
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nuke_agent_api
+    restart: unless-stopped
+    env_file:
+      - .env.local
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      MILVUS_HOST: milvus
+      MILVUS_PORT: "19530"
+      APP_ENV: production
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8000"
+      UPLOAD_DIR: /app/uploads
+      CHECKPOINT_BACKEND: ${CHECKPOINT_BACKEND:-postgres}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models:/app/models:ro
+      - uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/readyz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # 留空 = 同源（nginx 已把 /api/ 反代到 api:8000）；分离部署时在 .env.local 设置
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    container_name: nuke_agent_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  # 上传文件共享卷（API 与后台 worker 共用同一目录；多实例部署时挂到共享存储）
+  uploads:

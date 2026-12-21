@@ -1,0 +1,9 @@
+{
+  "qa":        {"pass_rate": 0.75},
+  "routing":   {"pass_rate": 0.80},
+  "safety_exam": {"pass_rate": 0.75},
+  "opreport":  {"pass_rate": 0.70},
+  "interview": {"pass_rate": 0.70},
+  "guardrail": {"pass_rate": 0.85},
+  "default":   {"pass_rate": 0.70}
+}

@@ -1,0 +1,99 @@
+# Prometheus 告警规则（配合 prometheus.yml 的 rule_files 使用）
+# 指标名与 backend/core/observability.py 里注册的一致；实际通知渠道（Alertmanager）按需接入。
+groups:
+  - name: nukeagent-api
+    rules:
+      - alert: NukeAgentApiDown
+        expr: up{job="nukeagent-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NukeAgent API 不可达"
+          description: "Prometheus 连续 1 分钟抓不到 api:8000/metrics。"
+
+      - alert: NukeAgentHighHttp5xxRate
+        expr: |
+          sum(rate(nuke_http_requests_total{status=~"5.."}[5m]))
+          / clamp_min(sum(rate(nuke_http_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx 比例过高（>5%）"
+          description: "最近 5 分钟 5xx 占比超过 5%，请检查后端日志与依赖（PostgreSQL/Milvus/LLM）。"
+
+      - alert: NukeAgentHttpP95LatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(nuke_http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP P95 延迟 > 5s"
+          description: "HTTP 请求 P95 延迟持续 10 分钟超过 5 秒。"
+
+      - alert: NukeAgentFallbackSpike
+        expr: |
+          sum(rate(nuke_agent_fallback_total[5m]))
+          / clamp_min(sum(rate(nuke_agent_requests_total[5m])), 1e-9) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent 降级比例过高（>20%）"
+          description: "多数请求走了降级/兜底文案，通常是 LLM 或 Milvus 故障或熔断器打开。"
+
+      - alert: NukeAgentLlmErrorRateHigh
+        expr: |
+          sum(rate(nuke_llm_calls_total{status="error"}[5m]))
+          / clamp_min(sum(rate(nuke_llm_calls_total[5m])), 1e-9) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 调用错误率过高（>10%）"
+          description: "最近 5 分钟 LLM 调用失败率超过 10%。"
+
+      - alert: NukeAgentLlmLatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(nuke_llm_call_duration_seconds_bucket[5m])) by (le)
+          ) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 单次调用 P95 延迟 > 30s"
+          description: "模型响应明显变慢，可能触发了超时/重试或上游限流。"
+
+      - alert: NukeAgentConcurrencyRejected
+        expr: increase(nuke_concurrency_rejected_total[5m]) > 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "并发闸门频繁拒绝请求"
+          description: "5 分钟内并发闸门拒绝超过 20 次，容量不足或下游变慢导致占用堆积。"
+
+      - alert: NukeAgentRateLimitedSpike
+        expr: increase(nuke_rate_limited_total[5m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "限流拒绝次数激增"
+          description: "5 分钟内限流拒绝超过 100 次，疑似刷接口或客户端重试风暴。"
+
+      - alert: NukeAgentNodeErrors
+        expr: increase(nuke_agent_node_errors_total[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Agent 节点异常增多"
+          description: "5 分钟内节点异常超过 5 次，请按 node label 定位具体节点。"

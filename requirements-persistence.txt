@@ -1,0 +1,9 @@
+# 可选依赖：LangGraph 检查点持久化（PostgreSQL）
+# 启用方式：
+#   1) pip install -r requirements-persistence.txt
+#   2) .env.local 增加：
+#        checkpoint_backend=postgres
+#        # checkpoint_postgres_url=postgresql://user:pass@localhost:5433/nukeagent   # 留空则复用 database_url
+# 说明：未安装/未启用时自动退回进程内 MemorySaver（单机演示语义）。
+langgraph-checkpoint-postgres>=2.0.0
+psycopg[binary,pool]>=3.2
