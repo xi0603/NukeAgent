@@ -143,16 +143,12 @@ async def chat_stream(
         "retrieve":            "召回相关文档...",
         "web_search":          "搜索互联网...",
         "generate_general":    "思考中...",
-        "verify_groundedness": "校验引用一致性...",
-        "repair_answer":       "重新组织回答...",
     }
 
     async def event_generator():
         answer_mode = "llm_direct"
         confidence  = 0.0
         sources: list[str] = []
-        final_answer = ""
-        groundedness: dict = {}
 
         # Prompt 注入护栏（入口拦截）
         from backend.core.guardrails import guard_input
@@ -217,34 +213,15 @@ async def chat_stream(
                 elif evt == "on_chain_end" and node in _GENERATE_NODES:
                     output = event["data"].get("output", {})
                     if isinstance(output, dict):
-                        if output.get("answer"):
-                            final_answer = output["answer"]
                         _mode = output.get("answer_mode")
                         if _mode:
                             answer_mode = _mode
                         _srcs = output.get("sources")
                         if _srcs is not None:
                             sources = _srcs
-                        _so = output.get("structured_output") or {}
-                        _conf = _so.get("confidence")
+                        _conf = (output.get("structured_output") or {}).get("confidence")
                         if _conf is not None:
                             confidence = _conf
-                        if _so.get("groundedness"):
-                            groundedness = _so["groundedness"]
-
-                # ── 引用一致性校验结束：捕获最终答案 / 降级后的 answer_mode ──
-                elif evt == "on_chain_end" and node == "verify_groundedness":
-                    output = event["data"].get("output", {})
-                    if isinstance(output, dict):
-                        if output.get("answer"):
-                            final_answer = output["answer"]
-                        _so = output.get("structured_output") or {}
-                        if _so.get("answer_mode"):
-                            answer_mode = _so["answer_mode"]
-                        if _so.get("sources") is not None:
-                            sources = _so["sources"]
-                        if _so.get("groundedness"):
-                            groundedness = _so["groundedness"]
 
         except Exception as e:
             from backend.core.exceptions import MilvusConnectionError
@@ -268,19 +245,19 @@ async def chat_stream(
             }
             return
 
-        # ── 元数据帧（流结束后一次性推送；answer 为 verify/repair 后的最终文本）──
-        meta_payload = {
-            "type":        "meta",
-            "session_id":  req.session_id,
-            "answer_mode": answer_mode,
-            "confidence":  confidence,
-            "sources":     sources,
+        # ── 元数据帧（流结束后一次性推送）──────────────────────
+        yield {
+            "data": json.dumps(
+                {
+                    "type":        "meta",
+                    "session_id":  req.session_id,
+                    "answer_mode": answer_mode,
+                    "confidence":  confidence,
+                    "sources":     sources,
+                },
+                ensure_ascii=False,
+            )
         }
-        if final_answer:
-            meta_payload["answer"] = final_answer
-        if groundedness:
-            meta_payload["groundedness"] = groundedness
-        yield {"data": json.dumps(meta_payload, ensure_ascii=False)}
         yield {"data": json.dumps({"type": "done"})}
 
     return EventSourceResponse(event_generator())

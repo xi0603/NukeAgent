@@ -132,7 +132,7 @@ def get_memory_saver(agent_type: str = "default"):
     _NamespacedCheckpointer（重启/多实例共享，HITL 暂停点不丢）。
 
     Args:
-        agent_type: Agent 标识符，如 "qa" / "safety_exam" / "opreport" / "interview"
+        agent_type: Agent 标识符，如 "qa" / "safety_exam" / "opreport" / "critic" / "summary"
 
     Returns:
         传给 StateGraph.compile(checkpointer=...) 的 checkpointer

@@ -48,6 +48,27 @@
         </el-col>
       </el-row>
 
+      <!-- 结果汇总 Agent 最终结果 -->
+      <el-card v-if="review.final_result" style="margin-bottom: 16px">
+        <template #header>
+          <span>🧾 {{ review.final_result.title || '最终汇总结果' }}</span>
+        </template>
+        <p style="margin: 0 0 8px; line-height: 1.7">{{ review.final_result.final_conclusion }}</p>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px">
+          <el-tag size="small" type="primary">最终得分 {{ review.final_result.final_score }}</el-tag>
+          <el-tag size="small" :type="review.final_result.risk_level === 'high' ? 'danger' : (review.final_result.risk_level === 'low' ? 'success' : 'warning')">
+            风险等级 {{ review.final_result.risk_level }}
+          </el-tag>
+        </div>
+        <div style="font-size: 13px; color: #595959; line-height: 1.7">
+          <div><b>质疑评审处置：</b>{{ review.final_result.critic_verdict_summary }}</div>
+          <div><b>人工处理：</b>{{ review.final_result.human_decision_summary }}</div>
+        </div>
+        <ul v-if="review.final_result.required_actions?.length" style="margin: 6px 0 0; padding-left: 18px; font-size: 13px">
+          <li v-for="(a, i) in review.final_result.required_actions" :key="i">{{ a }}</li>
+        </ul>
+      </el-card>
+
       <!-- 逐题详情 -->
       <el-card>
         <template #header>逐题批改详情</template>

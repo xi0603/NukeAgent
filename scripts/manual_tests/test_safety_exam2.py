@@ -14,7 +14,7 @@ print('✅ 登录成功（运行人员+考官）')
 
 # 2. 提交考核卷
 print('\n=== 提交考核卷 ===')
-with open('samples/test_exam_answer.docx', 'rb') as f:
+with open('/Users/ligang/Desktop/NukeAgent/tests/fixtures/test_exam_answer.docx', 'rb') as f:
     r = requests.post(f'{BASE}/safety_exam/submit',
         headers=operator_headers,
         data={'safety_exam_id': 'aaaaaaaa-0000-0000-0000-000000000001'},

@@ -172,47 +172,31 @@ CREATE INDEX idx_opreport_reviews_operator_id ON opreport_reviews (operator_id);
 CREATE INDEX idx_opreport_reviews_status ON opreport_reviews (status);
 
 -- ============================================================
--- 执照答辩相关表
+-- 质量审计表（质疑评审 Agent → 人在环 → 结果汇总 Agent）
 -- ============================================================
-CREATE TABLE IF NOT EXISTS interview_questions (
+CREATE TABLE IF NOT EXISTS quality_audits (
     id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     tenant_id       VARCHAR(64) NOT NULL DEFAULT 'tenant_default',
-    content         TEXT NOT NULL,
-    difficulty      VARCHAR(8) NOT NULL DEFAULT 'medium'
-                    CHECK (difficulty IN ('easy', 'medium', 'hard')),
-    tags            JSONB NOT NULL DEFAULT '[]',
-    exam_scope VARCHAR(128) NOT NULL DEFAULT 'general',
-    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
-    created_by      UUID REFERENCES users(id),
+    operator_id     VARCHAR(64) NOT NULL DEFAULT '',
+    target_type     VARCHAR(32) NOT NULL,              -- opreport / safety_exam
+    target_id       VARCHAR(128) NOT NULL,             -- review_id / submission_id
+    status          VARCHAR(24) NOT NULL DEFAULT 'pending_human'
+                    CHECK (status IN ('passed', 'pending_human', 'resolving', 'human_resolved')),
+    verdict         VARCHAR(16) NOT NULL DEFAULT 'reject',   -- pass / reject
+    reasonableness_score INT NOT NULL DEFAULT 0,
+    confidence      DOUBLE PRECISION NOT NULL DEFAULT 0,
+    target_payload  JSONB,
+    critic_output   JSONB,
+    human_decision  JSONB,
+    human_handler_id VARCHAR(64),
+    human_handled_at TIMESTAMPTZ,
+    final_result    JSONB,
+    error_msg       TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX idx_interview_questions_tenant_id       ON interview_questions (tenant_id);
-CREATE INDEX idx_interview_questions_exam_scope ON interview_questions (exam_scope);
-CREATE INDEX idx_interview_questions_difficulty      ON interview_questions (difficulty);
-CREATE INDEX idx_interview_questions_is_active       ON interview_questions (is_active);
-
-CREATE TABLE IF NOT EXISTS interview_sessions (
-    id               UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    tenant_id        VARCHAR(64) NOT NULL DEFAULT 'tenant_default',
-    operator_id       UUID REFERENCES users(id),
-    session_id       VARCHAR(128) NOT NULL,
-    thread_id        VARCHAR(128) NOT NULL UNIQUE,
-    exam_scope  VARCHAR(128) NOT NULL DEFAULT '',
-    opreport_review_id UUID REFERENCES opreport_reviews(id),
-    summary          TEXT,
-    report           JSONB,
-    overall_score    INT,
-    status           VARCHAR(16) NOT NULL DEFAULT 'in_progress'
-                     CHECK (status IN ('in_progress', 'finished')),
-    finished_at      TIMESTAMPTZ,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX idx_interview_sessions_tenant_id  ON interview_sessions (tenant_id);
-CREATE INDEX idx_interview_sessions_operator_id ON interview_sessions (operator_id);
-CREATE INDEX idx_interview_sessions_session_id ON interview_sessions (session_id);
-CREATE INDEX idx_interview_sessions_status     ON interview_sessions (status);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_quality_audits_target ON quality_audits (target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_quality_audits_status_updated ON quality_audits (tenant_id, status, updated_at DESC);
 
 -- ============================================================
 -- 问答会话表
@@ -236,17 +220,13 @@ CREATE INDEX idx_qa_sessions_thread_id ON qa_sessions (thread_id);
 -- ============================================================
 CREATE TABLE IF NOT EXISTS audit_logs (
     id              UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    seq             BIGSERIAL,
     tenant_id       VARCHAR(64) NOT NULL DEFAULT 'tenant_default',
     user_id         VARCHAR(64) NOT NULL DEFAULT '',
     event           VARCHAR(64) NOT NULL,
     resource        VARCHAR(128) NOT NULL DEFAULT '',
     detail          JSONB,
-    prev_hash       VARCHAR(64),
-    entry_hash      VARCHAR(64),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_audit_logs_seq ON audit_logs (seq);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_tenant_created ON audit_logs (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_event ON audit_logs (event);
 
@@ -291,8 +271,8 @@ BEGIN
     FOREACH t IN ARRAY ARRAY[
         'users',
         'safety_exams', 'safety_exam_submissions', 'safety_exam_reviews',
-        'opreport_reviews', 'interview_sessions',
-        'interview_questions', 'qa_sessions', 'background_jobs'
+        'opreport_reviews', 'quality_audits',
+        'qa_sessions', 'background_jobs'
     ]
     LOOP
         EXECUTE format('

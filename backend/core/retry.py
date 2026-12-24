@@ -224,7 +224,8 @@ class AgentFallbackHandler:
             "qa":               cls._qa_fallback,
             "safety_exam":      cls._safety_exam_fallback,
             "opreport":           cls._opreport_fallback,
-            "interview":        cls._interview_fallback,
+            "critic":           cls._critic_fallback,
+            "summary":          cls._summary_fallback,
         }
         handler = fallback_map.get(agent_type)        # 查表
         if handler:
@@ -262,12 +263,36 @@ class AgentFallbackHandler:
         }
 
     @classmethod
-    async def _interview_fallback(cls) -> dict:
-        """答辩降级：跳过深度分析，返回基础反馈。"""
-        logger.info("fallback.interview_basic_feedback")
+    async def _critic_fallback(cls) -> dict:
+        """质疑评审降级：绝不伪造通过，保守转人工复核。"""
+        logger.info("fallback.critic_manual_review")
         return {
             "fallback_used": True,
-            "content": "答辩评估服务暂时不可用，已记录本次答辩对话，请稍后查看报告。",
+            "content": "质疑评审服务暂时不可用，结果已转人工复核。",
+            "structured_output": {
+                "critic": "质疑评审 Agent",
+                "verdict": "reject",
+                "reasonableness_score": 0,
+                "confidence": 0.0,
+                "overall_comment": "质疑评审服务不可用，按保守策略转人工处理。",
+                "findings": [{
+                    "category": "评审失败", "severity": "high", "target": "整体产出",
+                    "challenge": "质疑评审服务暂时不可用", "evidence": "fallback",
+                    "suggestion": "请人工复核上游结果",
+                }],
+                "item_assessments": [], "strengths": [],
+                "decision_reasons": ["质疑评审服务降级"], "review_failed": True,
+                "gate_status": "pending_human",
+            },
+        }
+
+    @classmethod
+    async def _summary_fallback(cls) -> dict:
+        """结果汇总降级：保留原始结果，提示人工复核。"""
+        logger.info("fallback.summary_unavailable")
+        return {
+            "fallback_used": True,
+            "content": "结果汇总服务暂时不可用，已保留原始结果，请稍后重试或人工处理。",
             "structured_output": None,
         }
 
@@ -288,7 +313,8 @@ _FALLBACK_MESSAGES = {
     "qa":          "非常抱歉，规程问答服务暂时不可用，请稍后再试，或直接联系考官提问。",
     "safety_exam": "非常抱歉，安全生产月考核服务暂时不可用，您的提交已保存，待服务恢复后将自动处理。",
     "opreport":    "非常抱歉，运行报告审查服务暂时不可用，请稍后重新上传。",
-    "interview":   "非常抱歉，执照答辩服务暂时不可用，请稍后重新开始。",
+    "critic":      "质疑评审服务暂时不可用，结果已转人工复核，请稍后查看。",
+    "summary":     "结果汇总服务暂时不可用，已保留原始结果，请稍后重试。",
 }
 
 
@@ -325,7 +351,7 @@ if __name__ == '__main__':
 
 
     # ── ⑤ 三次全败 + 有降级策略 → 第二层 Agent 降级 ─────────────
-    # 以 qa 为代表；opreport / interview / safety_exam 结构完全相同
+    # 以 qa 为代表；opreport / critic / summary / safety_exam 结构完全相同
     @with_retry(agent_type="qa")
     async def qa_node_always_fail():
         raise LLMAPIError("Milvus 连接超时")

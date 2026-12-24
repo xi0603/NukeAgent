@@ -78,7 +78,7 @@ class TestAgentTarget(unittest.TestCase):
         self.assertIn("error", t({"suite": "unknown", "case_id": "t2"}))
         self.assertIn("error", t({"suite": "safety_exam", "case_id": "t3", "agent_payload": {}}))
         self.assertIn("error", t({"suite": "opreport", "case_id": "t4", "agent_payload": {}}))
-        self.assertIn("error", t({"suite": "interview", "case_id": "t5", "agent_payload": {}}))
+        self.assertIn("error", t({"suite": "critic", "case_id": "t5", "agent_payload": {}}))
 
 
 class TestRunnerRobustness(unittest.TestCase):

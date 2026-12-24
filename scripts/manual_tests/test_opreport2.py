@@ -9,7 +9,7 @@ headers = {'Authorization': f'Bearer {token}'}
 print('✅ 登录成功')
 
 # 上传运行报告
-with open('samples/opreport_sample.pdf', 'rb') as f:
+with open('/Users/ligang/Desktop/NukeAgent/tests/fixtures/运行报告-王雪纯.pdf', 'rb') as f:
     r = requests.post(f'{BASE}/opreport/upload',
         headers=headers,
         files={'file': ('运行报告-王雪纯.pdf', f, 'application/pdf')})

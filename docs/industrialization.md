@@ -252,7 +252,7 @@ CONCURRENCY_ACQUIRE_TIMEOUT=2.0
 - `Orchestrator.stream_events()` 接入同一套重试/降级：
   - 尚未吐出 token 且次数未满 → 重试；
   - 已吐 token 或次数耗尽 → 产出 `{"type": "fallback", content: fallback_message(agent)}`；
-  - unified_chat / qa / interview 流式接口均消费 fallback 帧并补 done。
+  - unified_chat / qa 流式接口均消费 fallback 帧并补 done。
 
 ### 5. 评分可信度 / 输入边界
 
@@ -330,7 +330,7 @@ CONCURRENCY_ACQUIRE_TIMEOUT=2.0
 
 - **前端 Docker 交付链路修复**：
   - 新增 `frontend/src/api/config.ts`：`API_BASE` 默认空字符串 = 同源（开发走 Vite proxy，生产走 nginx `/api/` 反代），不再回退 `http://localhost:8000`；
-  - 三个 SSE 调用点（UnifiedChatView / QAChatView / interview.ts）统一改走 `sseFetch`（同源 + 自动带 JWT + 401 自动 refresh 重试一次）；
+  - 三个 SSE 调用点（UnifiedChatView / QAChatView.ts）统一改走 `sseFetch`（同源 + 自动带 JWT + 401 自动 refresh 重试一次）；
   - `frontend/Dockerfile` 支持 `ARG VITE_API_BASE_URL`，`docker-compose.app.yml` 传 build-arg（默认空=同源）；
   - 后端 CORS 白名单改为 `CORS_ALLOW_ORIGINS` 配置项。
 - **后台重任务收编进统一治理**：

@@ -9,8 +9,6 @@ from backend.agents.qa.nodes import (
     multi_query_rewrite_node,
     retrieve_node,
     generate_rag_node,
-    verify_groundedness_node,
-    repair_answer_node,
     web_search_node,
     generate_direct_node,
     generate_general_node,
@@ -60,19 +58,6 @@ def _route_after_web_search(state: QAState) -> str:
     if state.get("query_type", "").upper() == "GENERAL":
         return "generate_general"
     return "generate_direct"
-
-
-def _route_after_verify(state: QAState) -> str:
-    """
-    verify_groundedness 之后的条件路由（Generate → Verify → Repair）：
-      verify_decision == "repair" → repair_answer（严格重生成一次）
-      其他（pass / degraded / 未设置）→ save_memory（收尾）
-    """
-    if state.get("verify_decision") == "repair":
-        return "repair_answer"
-    return "save_memory"
-
-
 def build_qa_graph():
     """
     构建并编译 QA Agent 的 LangGraph 状态图。
@@ -88,8 +73,6 @@ def build_qa_graph():
     builder.add_node("multi_query_rewrite",  instrument_node("qa", "multi_query_rewrite")(multi_query_rewrite_node))
     builder.add_node("retrieve",             instrument_node("qa", "retrieve")(retrieve_node))
     builder.add_node("generate_rag",         instrument_node("qa", "generate_rag")(generate_rag_node))
-    builder.add_node("verify_groundedness",  instrument_node("qa", "verify_groundedness")(verify_groundedness_node))
-    builder.add_node("repair_answer",        instrument_node("qa", "repair_answer")(repair_answer_node))
     builder.add_node("web_search",           instrument_node("qa", "web_search")(web_search_node))
     builder.add_node("generate_direct",      instrument_node("qa", "generate_direct")(generate_direct_node))
     builder.add_node("generate_general",     instrument_node("qa", "generate_general")(generate_general_node))
@@ -137,19 +120,8 @@ def build_qa_graph():
         },
     )
 
-    # ── 条件边④：Generate → Verify → Repair（答案级引用一致性校验）──
-    builder.add_edge("generate_rag", "verify_groundedness")
-    builder.add_conditional_edges(
-        "verify_groundedness",
-        _route_after_verify,
-        {
-            "repair_answer": "repair_answer",
-            "save_memory":   "save_memory",
-        },
-    )
-    builder.add_edge("repair_answer", "verify_groundedness")
-
     # ── 固定边：各生成节点 → 收尾节点 ────────────────────────
+    builder.add_edge("generate_rag",     "save_memory")
     builder.add_edge("generate_general", "save_memory")
     builder.add_edge("generate_direct",  "enqueue_pending")
     builder.add_edge("enqueue_pending",  "save_memory")

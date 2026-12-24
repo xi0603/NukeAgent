@@ -107,7 +107,7 @@ class TestEvalRunnerAndReport(unittest.TestCase):
 
     def test_repo_datasets_load(self):
         ds = Path(ROOT) / "backend" / "eval" / "datasets"
-        for name in ["qa", "routing", "safety_exam", "opreport", "interview", "guardrail"]:
+        for name in ["qa", "routing", "safety_exam", "opreport", "guardrail"]:
             cases = eval_runner.load_cases(str(ds / f"{name}.jsonl"))
             self.assertGreater(len(cases), 0)
             for c in cases:

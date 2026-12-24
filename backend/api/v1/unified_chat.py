@@ -20,8 +20,7 @@ from sse_starlette.sse import EventSourceResponse
 from langchain_core.messages import HumanMessage
 
 from backend.core.orchestrator import AgentType, ExecutionMode   # 8.2 定义的枚举
-from backend.core.llm_factory import get_llm, get_structured_llm  # 3.4 的 LLM 工厂
-from backend.core.route_policy import resolve_route_policy
+from backend.core.llm_factory import get_llm                     # 3.4 的 LLM 工厂
 from backend.dependencies import get_current_user                # 3.6 的认证依赖
 from backend.core.logger import get_logger
 
@@ -34,11 +33,12 @@ _AGENT_DISPLAY = {
     AgentType.QA:        "规程问答",
     AgentType.SAFETY_EXAM:      "安全月考",
     AgentType.OPREPORT:    "运行报告审查",
-    AgentType.INTERVIEW: "执照答辩",
+    AgentType.CRITIC:      "质疑评审",
+    AgentType.SUMMARY:     "结果汇总",
 }
 
 # ── 非 QA 意图的引导消息和跳转路径 ─────────────────────────────
-# safety_exam/opreport/interview 需要专门的页面（上传文件/选执照类别），统一入口不直接执行，
+# safety_exam/opreport/critic/summary 需要专门页面（上传文件 / 质量复核 / 结果查看），统一入口不直接执行，
 # 而是返回引导卡片，让前端把用户导到对应功能页。
 _GUIDANCE = {
     AgentType.SAFETY_EXAM: {
@@ -51,10 +51,15 @@ _GUIDANCE = {
         "action_label": "前往运行报告审查",
         "action_url": "/opreport",
     },
-    AgentType.INTERVIEW: {
-        "message": "检测到您需要进行执照答辩。请前往「执照答辩」页面选择执照类别和考核范围，AI 将进行基础理论与系统规程双轨考察。",
-        "action_label": "前往执照答辩",
-        "action_url": "/interview",
+    AgentType.CRITIC: {
+        "message": "检测到您需要查看质疑评审 / 人工复核任务。请前往「质疑评审复核」页面（考官 / 管理员）查看评审质疑点并处理待人工确认的结果。",
+        "action_label": "前往质疑评审复核",
+        "action_url": "/examiner/quality-audit",
+    },
+    AgentType.SUMMARY: {
+        "message": "检测到您需要查看结果汇总。运行报告审查与安全月考的最终结果会在质疑评审 / 人工复核后自动生成，请前往对应功能页查看。",
+        "action_label": "前往运行报告审查",
+        "action_url": "/opreport",
     },
 }
 
@@ -65,8 +70,6 @@ _PROGRESS_LABELS = {
     "hyde_generate":         "理解问题中...",
     "multi_query_rewrite":   "改写查询中...",
     "generate_general":      "思考中...",
-    "verify_groundedness":   "校验引用一致性...",
-    "repair_answer":         "重新组织回答...",
 }
 _GENERATE_NODES = {"generate_rag", "generate_direct", "generate_general"}  # QA 的三个生成节点
 # ── 去除末尾标点空白，用于关键词精确比对 ──────────────────────────
@@ -118,8 +121,8 @@ _CAPABILITY_EXACT_RE = re.compile(
 
 # ── 多 Agent 能力说明（HELLO / IDENTITY / CAPABILITY 共享结尾）────
 _MULTI_AGENT_TIP = (
-    "- **多 Agent 协同**：描述综合需求（如「帮我准备取照」），"
-    "AI 将自动串联运行报告审查 + 执照答辩两个 Agent 协同为您服务\n"
+    "- **多 Agent 协同（质量闸门）**：描述综合需求（如「帮我走一遍运行报告质量评审」），"
+    "AI 将自动串联运行报告审查 → 质疑评审 → 结果汇总三个 Agent 协同为您服务\n"
 )
 
 # ── 五类回复模板（节选问候，其余结构相同）──────────────────────────
@@ -129,7 +132,7 @@ _REPLY_HELLO = (
     "- **规程问答**：直接输入问题，我会从知识库中检索并解答\n"
     "- **安全月考**：告诉我「我要提交考核卷」，AI 完成三轨批改和知识薄弱点分析\n"
     "- **运行报告审查**：告诉我「帮我看看运行报告」，AI 给出六维度评分与改进建议\n"
-    "- **执照答辩**：告诉我「我要执照答辩」，开启基础理论与系统规程双轨考察\n"
+    "- **质疑评审 / 结果汇总**：运行报告与试卷批改结果会自动接受质疑打分与人工复核，并汇总最终结果\n"
     + _MULTI_AGENT_TIP
     + "\n请问有什么可以帮到您？"
 )
@@ -150,7 +153,8 @@ _REPLY_IDENTITY = (
     "- **规程问答 Agent**：基于 RAG 知识库，7x24 即时解答规程问题\n"
     "- **安全月考 Agent**：AI 三轨并行批改 + 知识薄弱点分析\n"
     "- **运行报告审查 Agent**：六维度质量评审，提供原文定位的修改建议\n"
-    "- **执照答辩 Agent**：基础理论 + 系统规程双轨考察，生成结构化报告\n"
+    "- **质疑评审 Agent**：严苛复核运行报告与试卷批改结果的合理性，打分并决定放行或转人工\n"
+    "- **结果汇总 Agent**：融合上游结果、质疑意见与人工决策，产出最终结果\n"
     + _MULTI_AGENT_TIP
     + "\n有什么可以帮到您吗？"
 )
@@ -161,7 +165,7 @@ _REPLY_CAPABILITY = (
     "- 直接输入规程问题 → 规程问答（RAG 知识库检索）\n"
     "- 「提交安全月考」 → 上传 Word 答卷，AI 完成批改并分析薄弱点\n"
     "- 「审查我的运行报告」 → 上传 PDF 运行报告，六维度评分 + 改进建议\n"
-    "- 「开始执照答辩」 → 选择执照类别，进入双轨答辩考察\n\n"
+    "- 「查看质疑评审 / 人工复核」 → 考官查看质疑点并处理被拦截的结果\n\n"
     "**多 Agent 协同**\n"
     + _MULTI_AGENT_TIP
     + "\n直接告诉我您的需求，我会自动路由到最合适的 Agent。"
@@ -203,47 +207,23 @@ _ROUTE_PROMPT = """判断用户需求应路由到哪个功能。
 - qa          : 规程知识问答（用户直接提问，不涉及文件上传）
 - safety_exam        : 考核卷/作业批改（需上传 Word 答卷，用户提到"批改""答卷""提交考核卷"等）
 - opreport      : 运行报告审查（需上传 PDF 运行报告，用户提到"运行报告""帮我看看运行报告"等）
-- interview   : 执照答辩（用户提到"答辩""练习答辩""执照答辩"等）
-- multi_agent : 综合取照准备（用户同时提到运行报告 + 答辩，或"全套""一条龙""取照准备"等）
+- critic      : 质疑评审 / 人工复核（用户提到"质疑""挑刺""评审打分""合理性""人工复核""复核任务"等）
+- summary     : 结果汇总（用户提到"结果汇总""最终结果""最终结论"等）
+- multi_agent : 质量闸门全链路（用户要求运行报告从审查到质疑评审再到结果汇总一条龙，或"全套""一条龙""质量评审"等）
 - clarify     : 意图不明确，无法判断，需要追问
 
 严格按以下 JSON 格式返回，不要有其他内容：
-{{"label": "功能名", "confidence": 0.0-1.0, "reason": "一句话说明判断依据"}}
+{{"label": "功能名", "reason": "一句话说明判断依据"}}
 
 用户输入：{message}"""
-
-# 结构化输出（function calling）版路由 Prompt：label/confidence/reason 由 Pydantic schema 约束
-_ROUTE_PROMPT_STRUCTURED = """判断用户需求应路由到哪个功能，并给出路由置信度（0~1，越不确定越低）。
-
-可选功能：
-- qa          : 规程知识问答（用户直接提问，不涉及文件上传）
-- safety_exam : 考核卷/作业批改（需上传 Word 答卷，用户提到"批改""答卷""提交考核卷"等）
-- opreport    : 运行报告审查（需上传 PDF 运行报告，用户提到"运行报告""帮我看看运行报告"等）
-- interview   : 执照答辩（用户提到"答辩""练习答辩""执照答辩"等）
-- multi_agent : 综合取照准备（用户同时提到运行报告 + 答辩，或"全套""一条龙""取照准备"等）
-- clarify     : 意图不明确，无法判断，需要追问
-
-用户输入：{message}"""
-
-
-class RouteDecision(BaseModel):
-    """LLM 路由的结构化输出 Schema（label 合法性/置信度范围/长度由 Pydantic 约束）。"""
-    label: str = Field(..., description="qa | safety_exam | opreport | interview | multi_agent | clarify")
-    confidence: float = Field(default=0.0, ge=0.0, le=1.0, description="路由置信度 0~1")
-    reason: str = Field(default="", max_length=300, description="一句话判断依据")
-
-
-# Prompt 版本注册（改 prompt 内容必须升 version，见 prompt_registry 规则）
-from backend.core.prompt_registry import register_prompt as _register_prompt  # noqa: E402
-
-_register_prompt("router.intent", "1", _ROUTE_PROMPT_STRUCTURED)
 
 # label → AgentType 映射（multi_agent / clarify 用 QA 占位）
 _LABEL_TO_AGENT: dict[str, AgentType] = {
     "qa":          AgentType.QA,
     "safety_exam":        AgentType.SAFETY_EXAM,
     "opreport":      AgentType.OPREPORT,
-    "interview":   AgentType.INTERVIEW,
+    "critic":      AgentType.CRITIC,
+    "summary":     AgentType.SUMMARY,
     "multi_agent": AgentType.QA,   # pipeline 入口，以 QA 作占位
     "clarify":     AgentType.QA,
 }
@@ -253,7 +233,8 @@ _LABEL_TO_MODE: dict[str, ExecutionMode] = {
     "qa":          ExecutionMode.SINGLE,
     "safety_exam":        ExecutionMode.SINGLE,
     "opreport":      ExecutionMode.SINGLE,
-    "interview":   ExecutionMode.SINGLE,
+    "critic":      ExecutionMode.SINGLE,
+    "summary":     ExecutionMode.SINGLE,
     "multi_agent": ExecutionMode.PIPELINE,
     "clarify":     ExecutionMode.CLARIFY,
 }
@@ -264,89 +245,53 @@ _VALID_LABELS = frozenset(_LABEL_TO_AGENT.keys())    # 合法 label 集合（校
 @dataclass
 class _RouteResult:
     """LLM 路由结果，对齐前端展示需要的字段。"""
-    label:          str            # "qa"|"safety_exam"|"opreport"|"interview"|"multi_agent"|"clarify"
+    label:          str            # "qa"|"safety_exam"|"opreport"|"critic"|"summary"|"multi_agent"|"clarify"
     agent_type:     AgentType      # 由 label 映射
     execution_mode: ExecutionMode  # 由 label 映射
-    confidence:     float          # LLM 返回的路由置信度 [0,1]（低置信度会转 clarify）
+    confidence:     float          # LLM 路由固定返回 0.85（无置信度概念，仅供前端展示）
     reason:         str            # 一句话判断依据
-
-
-def _resolve_route_decision(label: str, confidence: float, reason: str) -> _RouteResult:
-    """把 LLM 原始返回套上路由策略（枚举校验 / 置信度 clamp / 低置信度转 clarify）。"""
-    threshold = 0.6
-    try:
-        from backend.config import get_settings
-        threshold = float(getattr(get_settings(), "router_confidence_threshold", 0.6))
-    except Exception:
-        pass
-    label, conf, reason = resolve_route_policy(label, confidence, reason, threshold=threshold)
-    return _RouteResult(
-        label=label,
-        agent_type=_LABEL_TO_AGENT[label],
-        execution_mode=_LABEL_TO_MODE[label],
-        confidence=conf,
-        reason=reason,
-    )
-
 
 async def _llm_route(message: str) -> _RouteResult:
     """
     调用 LLM 对用户输入做跨 Agent 路由判断。
 
-    优先走结构化输出（function calling → RouteDecision：label + confidence + reason）；
-    网关不支持 structured output 时退回「提示词 JSON + json.loads」；
-    调用/解析失败降级返回 qa 路由，不阻断 SSE 流。
+    替代原 IntentRouter（MiniLM 7 分类 + LLM 兜底）——跨 Agent 路由直接用 LLM 判断，
+    无需本地分类模型（这个路径调用频率低，LLM 开销可接受）。
+    异常时降级返回 qa 路由，不阻断 SSE 流。
 
-    路由策略（route_policy）：非法 label 回退 qa；低置信度（< 阈值）且非 clarify → 转 clarify 追问。
-    指标：nuke_router_decisions_total{label,result}。
+    参数：message（用户原始输入）
+    返回：_RouteResult（label + agent_type + execution_mode + confidence + reason）
     """
-    from backend.core.observability import ROUTER_DECISIONS_TOTAL
-    from backend.core.prompt_registry import bind_prompt_to_trace
-
-    label, confidence, reason = "qa", 0.0, "路由判断异常，默认转入规程问答"
     try:
         from backend.core.guardrails import wrap_untrusted
+        llm = get_llm("intent", temperature=0)       # 取"intent"专用模型（3.4 配置），温度0求稳定
         safe_message = wrap_untrusted(message, source="user_message", max_chars=2000)
-        try:
-            bind_prompt_to_trace("router.intent")
-            structured_llm = get_structured_llm("intent", RouteDecision)
-            decision: RouteDecision = await structured_llm.ainvoke([
-                HumanMessage(content=_ROUTE_PROMPT_STRUCTURED.format(message=safe_message))
-            ])
-            label, confidence, reason = decision.label, decision.confidence, (decision.reason or "LLM 路由判断")
-        except Exception as e_structured:
-            # 兼容不支持 function calling 的 OpenAI 兼容网关：退回「提示词 JSON + json.loads」
-            logger.warning("unified_chat.llm_route_structured_failed_fallback_json", error=str(e_structured))
-            llm = get_llm("intent", temperature=0)
-            resp = await llm.ainvoke([
-                HumanMessage(content=_ROUTE_PROMPT.format(message=safe_message))
-            ])
-            raw = resp.text.strip()
-            parsed = json.loads(raw)
-            label = parsed.get("label", "qa")
-            confidence = parsed.get("confidence", 0.6)
-            reason = parsed.get("reason", "LLM 路由判断")
+        resp = await llm.ainvoke([                    # 调 LLM
+            HumanMessage(content=_ROUTE_PROMPT.format(message=safe_message))
+        ])
+        raw = resp.text.strip()
+        parsed = json.loads(raw)                      # 解析 LLM 返回的 JSON
+        label = parsed.get("label", "qa").strip().lower()    # 取 label（缺省 qa）
+        reason = parsed.get("reason", "LLM 路由判断")        # 取判断依据
 
-        result = _resolve_route_decision(label, confidence, reason)
-        ROUTER_DECISIONS_TOTAL.inc({
-            "label": result.label,
-            "result": "clarify" if result.label == "clarify" else "routed",
-        })
-        logger.info(
-            "unified_chat.llm_route_result",
-            label=result.label, confidence=round(result.confidence, 3), reason=result.reason,
-        )
-        return result
+        if label not in _VALID_LABELS:               # LLM 返回了非法 label → 降级 qa
+            logger.warning("unified_chat.llm_route_unknown_label", label=label, fallback="qa")
+            label = "qa"
+
+        logger.info("unified_chat.llm_route_result", label=label, reason=reason)
+
     except Exception as e:                            # 调用/解析失败 → 降级 qa，不阻断流
         logger.warning("unified_chat.llm_route_failed", error=str(e), fallback="qa")
-        ROUTER_DECISIONS_TOTAL.inc({"label": "qa", "result": "fallback_error"})
-        return _RouteResult(
-            label="qa",
-            agent_type=AgentType.QA,
-            execution_mode=ExecutionMode.SINGLE,
-            confidence=0.0,
-            reason="路由判断异常，默认转入规程问答",
-        )
+        label  = "qa"
+        reason = "路由判断异常，默认转入规程问答"
+
+    return _RouteResult(                              # 组装路由结果
+        label=label,
+        agent_type=_LABEL_TO_AGENT[label],           # label → AgentType
+        execution_mode=_LABEL_TO_MODE[label],        # label → ExecutionMode
+        confidence=0.85,                             # 固定值，仅供前端展示
+        reason=reason,
+    )
 
 class UnifiedChatRequest(BaseModel):
     session_id: str = Field(..., min_length=1, max_length=128, description="会话 ID")
@@ -373,8 +318,8 @@ async def unified_chat_stream(
         2. LLM 路由判断（_llm_route，DeepSeek 直接分类，无本地模型）
         3. 推送 routing_decision 事件（前端显示路由卡片）
         4a. qa 路由      → 流式执行 QA Agent
-        4b. safety_exam/opreport/interview → 推送 guidance 引导跳转
-        4c. multi_agent  → 推送取照全链路 pipeline 计划
+        4b. safety_exam/opreport/critic/summary → 推送 guidance 引导跳转
+        4c. multi_agent  → 推送质量闸门全链路 pipeline 计划
         4d. clarify      → 推送追问提示
     """
 
@@ -457,8 +402,8 @@ async def unified_chat_stream(
             async for event in _stream_qa_agent(req, current_user):  # 把 QA 的流式事件透传出去
                 yield event
 
-        # ── 3b：safety_exam / opreport / interview → 引导跳转 ────────
-        elif label in ("safety_exam", "opreport", "interview"):
+        # ── 3b：safety_exam / opreport / critic / summary → 引导跳转 ────────
+        elif label in ("safety_exam", "opreport", "critic", "summary"):
             guidance = _GUIDANCE.get(decision.agent_type, {})    # 取对应引导文案
             yield _sse({
                 "type":         "guidance",
@@ -467,13 +412,14 @@ async def unified_chat_stream(
                 "action_url":   guidance.get("action_url", "/dashboard"),
             })
 
-        # ── 3c：multi_agent → 取照全链路 Pipeline 计划 ──────
+        # ── 3c：multi_agent → 质量闸门全链路 Pipeline 计划 ──────
         elif label == "multi_agent":
             yield _sse({
                 "type":     "pipeline_plan",
-                "title":    "取照全链路",
-                "intro":    "已为您规划「取照全链路」，建议按顺序完成以下两个步骤，"
-                            "运行报告审查结果将作为执照答辩的参考依据。",
+                "title":    "质量闸门全链路",
+                "intro":    "已为您规划「运行报告质量闸门」全链路，建议按顺序完成以下三个步骤："
+                            "运行报告审查 → 质疑评审（打分/质疑/判合理性） → 结果汇总；"
+                            "若质疑评审判定不合理，系统会自动转入人工复核环节。",
                 "steps": [
                     {
                         "step":         1,
@@ -482,16 +428,25 @@ async def unified_chat_stream(
                         "desc":         "上传 PDF 运行报告，AI 从六个维度评分并给出带原文定位的改进建议",
                         "action_label": "开始运行报告审查",
                         "action_url":   "/opreport",
-                        "tip":          "建议先完成此步骤，审查结果将作为答辩的参考依据",
+                        "tip":          "审查完成后会自动进入质疑评审环节",
                     },
                     {
                         "step":         2,
-                        "agent_type":   "interview",
-                        "label":        "执照答辩",
-                        "desc":         "基于运行报告背景，进行基础理论 + 系统规程双轨考察，生成结构化雷达图报告",
-                        "action_label": "开始执照答辩",
-                        "action_url":   "/interview",
-                        "tip":          "完成运行报告审查后进行效果更佳",
+                        "agent_type":   "critic",
+                        "label":        "质疑评审",
+                        "desc":         "质疑评审 Agent 对审查结果逐项找茬、打分并评价合理性；合理则放行，不合理则转人工复核",
+                        "action_label": "查看质疑评审任务",
+                        "action_url":   "/examiner/quality-audit",
+                        "tip":          "考官 / 管理员可在此处理被拦截的结果",
+                    },
+                    {
+                        "step":         3,
+                        "agent_type":   "summary",
+                        "label":        "结果汇总",
+                        "desc":         "结果汇总 Agent 融合原始结果、质疑意见与人工决策，产出最终可交付结论",
+                        "action_label": "查看最终结果",
+                        "action_url":   "/opreport",
+                        "tip":          "放行或人工处理完成后自动生成",
                     },
                 ],
             })
@@ -501,7 +456,7 @@ async def unified_chat_stream(
             yield _sse({
                 "type":    "guidance",
                 "message": "您的问题我还不太确定应该用哪个功能来帮您，能否描述得更具体一些？"
-                           "例如：您是想咨询规程知识、提交安全月考、审查运行报告，还是进行执照答辩？",
+                           "例如：您是想咨询规程知识、提交安全月考、审查运行报告，还是查看质疑评审 / 结果汇总？",
                 "action_label": "",
                 "action_url":   "",
             })
@@ -541,8 +496,6 @@ async def _stream_qa_agent(req: UnifiedChatRequest, current_user: dict):
     answer_mode = None
     confidence  = 0.0
     sources: list[str] = []                    # 引用来源
-    final_answer = ""                          # 最终答案（含 verify / repair 后的版本）
-    groundedness: dict = {}                    # 答案级引用一致性校验结果
 
     try:
         # stream_events 流式跑 QA 图（治理已由 Orchestrator 统一包裹），逐事件处理
@@ -572,34 +525,12 @@ async def _stream_qa_agent(req: UnifiedChatRequest, current_user: dict):
             # ③ 生成节点结束 → 回填 answer_mode / sources / confidence（供最后 meta 用）
             elif evt == "on_chain_end" and node in _GENERATE_NODES:
                 output = event["data"].get("output", {})
-                if not isinstance(output, dict):
-                    continue
-                if output.get("answer"):
-                    final_answer = output["answer"]
                 # 仅在值非空时更新，防止后续 on_chain_end 覆盖已捕获的 "rag" 值
                 if output.get("answer_mode"):
                     answer_mode = output["answer_mode"]
                 if output.get("sources"):
                     sources = output["sources"]
-                _so = output.get("structured_output") or {}
-                confidence = _so.get("confidence", confidence)
-                if _so.get("groundedness"):
-                    groundedness = _so["groundedness"]
-
-            # ④ 引用一致性校验结束 → 回填最终答案 / 降级后的 answer_mode / groundedness
-            elif evt == "on_chain_end" and node == "verify_groundedness":
-                output = event["data"].get("output", {})
-                if not isinstance(output, dict):
-                    continue
-                if output.get("answer"):
-                    final_answer = output["answer"]
-                _so = output.get("structured_output") or {}
-                if _so.get("answer_mode"):
-                    answer_mode = _so["answer_mode"]
-                if _so.get("sources") is not None:
-                    sources = _so["sources"]
-                if _so.get("groundedness"):
-                    groundedness = _so["groundedness"]
+                confidence = (output.get("structured_output") or {}).get("confidence", confidence)
 
     except Exception as e:                                   # QA 执行异常 → 推 error 并结束
         from backend.core.exceptions import MilvusConnectionError
@@ -613,17 +544,9 @@ async def _stream_qa_agent(req: UnifiedChatRequest, current_user: dict):
         yield _sse({"type": "error", "message": "问答服务异常，请稍后重试"})
         return
 
-    # ④ QA 答完 → 推 meta（答案模式 / 来源 / 置信度 / 最终答案 / 一致性校验），前端据此回填
+    # ④ QA 答完 → 推 meta（答案模式 / 来源 / 置信度），前端据此显示"引用了 N 篇"
     if answer_mode:
-        meta_payload = {
-            "type": "meta", "answer_mode": answer_mode,
-            "confidence": confidence, "sources": sources,
-        }
-        if final_answer:
-            meta_payload["answer"] = final_answer
-        if groundedness:
-            meta_payload["groundedness"] = groundedness
-        yield _sse(meta_payload)
+        yield _sse({"type": "meta", "answer_mode": answer_mode, "confidence": confidence, "sources": sources})
 
 
 if __name__ == '__main__':

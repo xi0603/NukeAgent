@@ -77,11 +77,11 @@ const featureCards = [
     route: '/opreport',
   },
   {
-    icon: '🎤',
-    title: '执照答辩',
-    desc: '基础理论 + 系统规程双轨考察，结构化报告',
-    action: '开始答辩',
-    route: '/interview',
+    icon: '⚖️',
+    title: '质疑评审复核',
+    desc: '考官 / 管理员处理被质疑评审拦截的结果，人工放行或修改后汇总',
+    action: '进入复核',
+    route: '/examiner/quality-audit',
   },
 ]
 </script>

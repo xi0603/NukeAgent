@@ -113,16 +113,3 @@ WEAK_POINTS_ANALYSIS_PROMPT = """你是一位经验丰富的核电安全培训�
   ],
   "overall_summary": "<对运行人员本次考试整体表现的简短评价，指出最核心的1-2个薄弱方向，不超过50字>"
 }}"""
-
-
-# ── Prompt 版本注册 ──
-from backend.core.prompt_registry import register_prompt as _register_prompt  # noqa: E402
-
-for _name, _version, _template in (
-    ("safety_exam.system", "1", SYSTEM_PROMPT),
-    ("safety_exam.subjective_review", "1", SUBJECTIVE_REVIEW_PROMPT),
-    ("safety_exam.subjective_think", "1", SUBJECTIVE_THINK_PROMPT),
-    ("safety_exam.case_review", "1", CASE_REVIEW_PROMPT),
-    ("safety_exam.weak_points", "1", WEAK_POINTS_ANALYSIS_PROMPT),
-):
-    _register_prompt(_name, _version, _template)

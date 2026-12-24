@@ -1,4 +1,5 @@
 import client from './client'
+import type { QualityAudit, FinalResult } from './qualityAudit'
 
 export interface SafetyExamSubmitResponse {
   submission_id: string
@@ -17,6 +18,7 @@ export interface PendingReviewItem {
     needs_review_count: number
   }
   weak_points: Array<{ tag: string; wrong_count: number; total_count?: number; question_nos?: number[]; suggestion?: string }>
+  quality_audit?: Pick<QualityAudit, 'audit_id' | 'status' | 'verdict' | 'reasonableness_score' | 'confidence' | 'findings_count' | 'high_findings_count'> | null
 }
 
 export interface ReviewDetail {
@@ -49,6 +51,8 @@ export interface ReviewDetail {
   }
   weak_points: Array<{ tag: string; wrong_count: number; total_count?: number; question_nos?: number[]; suggestion?: string }>
   weak_points_summary: string
+  quality_audit?: QualityAudit | null
+  final_result?: FinalResult | null
 }
 
 export interface ConfirmRequest {
@@ -68,6 +72,7 @@ export interface ConfirmResponse {
   score_rate: number
   weak_points: Array<{ tag: string; wrong_count: number; total_count?: number; question_nos?: number[]; suggestion?: string }>
   weak_points_summary: string
+  final_result?: FinalResult | null
 }
 
 export interface MySubmissionItem {

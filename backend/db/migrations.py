@@ -37,11 +37,6 @@ _MIGRATIONS: list[tuple[str, str]] = [
         "ON opreport_reviews (operator_id, created_at DESC)",
     ),
     (
-        "idx_interview_sessions_operator_created",
-        "CREATE INDEX IF NOT EXISTS idx_interview_sessions_operator_created "
-        "ON interview_sessions (operator_id, created_at DESC)",
-    ),
-    (
         "audit_logs.table",
         "CREATE TABLE IF NOT EXISTS audit_logs ("
         "id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), "
@@ -112,22 +107,38 @@ _MIGRATIONS: list[tuple[str, str]] = [
         "background_jobs.next_run_at",
         "ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS next_run_at TIMESTAMPTZ",
     ),
-    # ── v7：审计哈希链（防篡改）──
     (
-        "audit_logs.seq",
-        "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS seq BIGSERIAL",
+        "quality_audits.table",
+        "CREATE TABLE IF NOT EXISTS quality_audits ("
+        "id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), "
+        "tenant_id VARCHAR(64) NOT NULL DEFAULT 'tenant_default', "
+        "operator_id VARCHAR(64) NOT NULL DEFAULT '', "
+        "target_type VARCHAR(32) NOT NULL, "
+        "target_id VARCHAR(128) NOT NULL, "
+        "status VARCHAR(24) NOT NULL DEFAULT 'pending_human' "
+        "CHECK (status IN ('passed', 'pending_human', 'resolving', 'human_resolved')), "
+        "verdict VARCHAR(16) NOT NULL DEFAULT 'reject', "
+        "reasonableness_score INT NOT NULL DEFAULT 0, "
+        "confidence DOUBLE PRECISION NOT NULL DEFAULT 0, "
+        "target_payload JSONB, "
+        "critic_output JSONB, "
+        "human_decision JSONB, "
+        "human_handler_id VARCHAR(64), "
+        "human_handled_at TIMESTAMPTZ, "
+        "final_result JSONB, "
+        "error_msg TEXT, "
+        "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
+        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
     ),
     (
-        "audit_logs.prev_hash",
-        "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS prev_hash VARCHAR(64)",
+        "uq_quality_audits_target",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_quality_audits_target "
+        "ON quality_audits (target_type, target_id)",
     ),
     (
-        "audit_logs.entry_hash",
-        "ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS entry_hash VARCHAR(64)",
-    ),
-    (
-        "idx_audit_logs_seq",
-        "CREATE INDEX IF NOT EXISTS idx_audit_logs_seq ON audit_logs (seq)",
+        "idx_quality_audits_status_updated",
+        "CREATE INDEX IF NOT EXISTS idx_quality_audits_status_updated "
+        "ON quality_audits (tenant_id, status, updated_at DESC)",
     ),
 ]
 

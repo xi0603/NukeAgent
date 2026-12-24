@@ -8,10 +8,9 @@
 #   qa         → Orchestrator.handle(AgentType.QA)（RAG 混合检索 + 精排 + 生成）
 #   safety_exam→ 生产批改节点（_run_objective_track / _review_one_subjective / _review_one_case）
 #   opreport   → 生产节点（extract_text → extract_structured → run_six_dimensions → diagnose → summary）
-#   interview  → Orchestrator.handle(AgentType.INTERVIEW) 多轮 script，最后读 graph state 快照
 #
 # 真实模式依赖：PostgreSQL / Milvus / DeepSeek Key / 本地模型；数据集里需要 agent_payload 夹具
-# （safety_exam / opreport / interview）。缺什么会在结果里明确报 error，该 case 记为失败——
+# （safety_exam / opreport / critic / summary）。缺什么会在结果里明确报 error，该 case 记为失败——
 # 这正是门禁的意义：没有真实依赖就不应该变绿。
 #
 # 离线自测（不依赖外部服务）：python backend/eval/agent_target.py
@@ -112,8 +111,10 @@ class AgentTarget:
             out = self._run(self._safety_exam(case))
         elif suite == "opreport":
             out = self._run(self._opreport(case))
-        elif suite == "interview":
-            out = self._run(self._interview(case))
+        elif suite == "critic":
+            out = self._run(self._critic(case))
+        elif suite == "summary":
+            out = self._run(self._summary(case))
         else:
             return {"error": f"unknown suite: {suite}"}
 
@@ -265,49 +266,63 @@ class AgentTarget:
             "summary": state.get("summary"),
         }
 
-    # ── interview ─────────────────────────────────────────
-    async def _interview(self, case: dict) -> dict:
+    # ── critic（质疑评审）────────────────────────────────
+    async def _critic(self, case: dict) -> dict:
         payload = case.get("agent_payload") or {}
-        script = payload.get("script") or []
-        if not script:
-            return {"error": "interview case 缺少 agent_payload.script（用户话术列表，按轮顺序）"}
-
-        from backend.core.orchestrator import AgentRequest, AgentType, get_orchestrator
-
+        if not payload.get("target_payload"):
+            return {"error": "critic case 缺少 agent_payload.target_payload"}
+        from backend.core.orchestrator import AgentType, get_orchestrator
         orchestrator = get_orchestrator()
-        session_id = f"eval-{self.run_id}-{case.get('case_id', 'itv')}-{uuid.uuid4().hex[:6]}"
-        exam_scope = payload.get("exam_scope", "压水堆操纵员")
-        graph = orchestrator._get_agent_graph(AgentType.INTERVIEW)
-
-        last_values: Dict[str, Any] = {}
-        last_response = None
-        for utterance in script:
-            request = AgentRequest(
-                operator_id=self.operator_id,
-                tenant_id=self.tenant_id,
-                session_id=session_id,
-                agent_type=AgentType.INTERVIEW,
-                user_message=str(utterance),
-                context={"exam_scope": exam_scope},
-            )
-            last_response = await orchestrator.handle(request)
-            snapshot = await graph.aget_state(orchestrator._build_config(request))
-            last_values = dict(snapshot.values or {}) if snapshot else {}
-            if not last_response.success:
-                return {
-                    "error": last_response.error_msg or last_response.content,
-                    "stage": last_values.get("current_stage"),
-                    "answer_quality": last_values.get("last_answer_quality"),
-                    "followup_count": last_values.get("followup_count", 0),
-                }
-
-        return {
-            "stage": last_values.get("current_stage"),
-            "answer_quality": last_values.get("last_answer_quality"),
-            "followup_count": last_values.get("followup_count", 0),
-            "report": last_values.get("report"),
-            "answer": last_response.content if last_response else "",
+        session_id = f"eval-{self.run_id}-{case.get('case_id', 'critic')}-{uuid.uuid4().hex[:6]}"
+        state = {
+            "messages": [], "operator_id": self.operator_id, "tenant_id": self.tenant_id,
+            "session_id": session_id,
+            "target_type": payload.get("target_type", "opreport"),
+            "target_id": payload.get("target_id", "eval"),
+            "target_payload": payload.get("target_payload") or {},
+            "source_text": payload.get("source_text", ""),
+            "evidence_digest": "", "challenge_result": None,
+            "verdict": "reject", "reasonableness_score": 0, "confidence": 0.0,
+            "findings": [], "item_assessments": [], "decision_reasons": [],
+            "review_failed": False, "fallback_used": False, "structured_output": None,
         }
+        res = await orchestrator.run_job(
+            agent_type=AgentType.CRITIC, operator_id=self.operator_id, tenant_id=self.tenant_id,
+            session_id=session_id, initial_state=state,
+        )
+        out = (res or {}).get("structured_output") or {}
+        return {
+            "verdict": out.get("verdict"), "reasonableness_score": out.get("reasonableness_score"),
+            "confidence": out.get("confidence"), "findings": out.get("findings", []),
+            "decision_reasons": out.get("decision_reasons", []),
+        }
+
+    # ── summary（结果汇总）──────────────────────────────
+    async def _summary(self, case: dict) -> dict:
+        payload = case.get("agent_payload") or {}
+        if not payload.get("target_payload"):
+            return {"error": "summary case 缺少 agent_payload.target_payload"}
+        from backend.core.orchestrator import AgentType, get_orchestrator
+        orchestrator = get_orchestrator()
+        session_id = f"eval-{self.run_id}-{case.get('case_id', 'summary')}-{uuid.uuid4().hex[:6]}"
+        state = {
+            "messages": [], "operator_id": self.operator_id, "tenant_id": self.tenant_id,
+            "session_id": session_id,
+            "target_type": payload.get("target_type", "opreport"),
+            "target_id": payload.get("target_id", "eval"),
+            "target_payload": payload.get("target_payload") or {},
+            "critic_result": payload.get("critic_result") or {},
+            "human_decision": payload.get("human_decision"),
+            "evidence_digest": None, "final_output": None,
+            "fallback_used": False, "structured_output": None,
+        }
+        res = await orchestrator.run_job(
+            agent_type=AgentType.SUMMARY, operator_id=self.operator_id, tenant_id=self.tenant_id,
+            session_id=session_id, initial_state=state,
+        )
+        out = (res or {}).get("structured_output") or {}
+        return {"release_status": out.get("release_status"),
+                "final_result": out.get("final_result") or {}}
 
 
 # ── 离线自测：不依赖 DB/LLM 的分支 ─────────────────────────────
@@ -324,7 +339,8 @@ if __name__ == "__main__":
     assert "error" in target({"suite": "unknown", "case_id": "t2"})
     assert "error" in target({"suite": "safety_exam", "case_id": "t3", "agent_payload": {}})
     assert "error" in target({"suite": "opreport", "case_id": "t4", "agent_payload": {}})
-    assert "error" in target({"suite": "interview", "case_id": "t5", "agent_payload": {}})
+    assert "error" in target({"suite": "critic", "case_id": "t5", "agent_payload": {}})
+    assert "error" in target({"suite": "summary", "case_id": "t6", "agent_payload": {}})
 
     # ③ safety_exam 客观题：纯规则轨，无需 LLM（需要环境装好 langgraph 等依赖）
     try:

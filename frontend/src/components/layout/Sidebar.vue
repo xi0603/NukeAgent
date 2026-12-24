@@ -24,14 +24,13 @@
         <span>运行报告审查</span>
       </RouterLink>
 
-      <RouterLink to="/interview" class="nav-item" :class="{ 'nav-item--active': isActive('/interview') }">
-        <el-icon><Microphone /></el-icon>
-        <span>执照答辩</span>
-      </RouterLink>
-
       <!-- 考官端菜单（仅 examiner/admin 可见） -->
       <template v-if="auth.isExaminer">
         <div class="nav-divider" />
+        <RouterLink to="/examiner/quality-audit" class="nav-item" :class="{ 'nav-item--active': isActive('/examiner/quality-audit') }">
+          <el-icon><WarningFilled /></el-icon>
+          <span>质疑评审复核</span>
+        </RouterLink>
         <RouterLink to="/examiner/safety-exam-review" class="nav-item" :class="{ 'nav-item--active': isActive('/examiner/safety-exam-review') }">
           <el-icon><EditPen /></el-icon>
           <span>考核确认</span>
@@ -49,7 +48,7 @@
 import { useRoute } from 'vue-router'
 import {
   House, ChatDotRound, Document, Postcard,
-  Microphone, EditPen, Collection,
+  WarningFilled, EditPen, Collection,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 

@@ -44,8 +44,6 @@ async def get_trace(
 @router.get("/overview")
 async def overview(current_user: dict = Depends(require_admin)):
     """运维总览：并发闸门占用 / 限流器状态 / trace 条数（预算按当前租户过滤）。"""
-    from backend.core.prompt_registry import snapshot as prompt_snapshot
-
     guard_snapshot = concurrency_snapshot()
     tenant_id = current_user["tenant_id"]
     return {
@@ -54,8 +52,6 @@ async def overview(current_user: dict = Depends(require_admin)):
         "trace_count": len(get_tracer().list_traces(limit=200, tenant_id=tenant_id)),
         "circuit_breakers": circuit_breakers_snapshot(),
         "token_budget": get_token_budget().snapshot(tenant_id=tenant_id),
-        # 当前生效的 prompt 版本 + 内容指纹（改 prompt 后可对照评测回归）
-        "prompts": prompt_snapshot(),
     }
 
 
@@ -97,11 +93,3 @@ async def list_audit_logs(
             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
         })
     return {"items": items, "total": len(items)}
-
-
-@router.get("/audit/verify")
-async def verify_audit(current_user: dict = Depends(require_admin)):
-    """校验审计日志哈希链完整性（检测删改/插队）；返回断点位置。"""
-    from backend.core.audit import verify_audit_chain
-
-    return await verify_audit_chain()

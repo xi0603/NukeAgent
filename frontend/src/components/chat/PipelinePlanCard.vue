@@ -77,9 +77,10 @@ const router = useRouter()
 
 const agentIcon: Record<string, string> = {
   opreport:    '📄',
-  interview: '🎤',
-  safety_exam:      '📝',
-  qa:        '🤖',
+  critic:      '⚖️',
+  summary:     '🧾',
+  safety_exam: '📝',
+  qa:          '🤖',
 }
 </script>
 
@@ -164,7 +165,8 @@ const agentIcon: Record<string, string> = {
 }
 
 .step-badge--opreport    { background: #e6f4ff; }
-.step-badge--interview { background: #fff0f6; }
+.step-badge--critic    { background: #fff1f0; }
+.step-badge--summary   { background: #f9f0ff; }
 .step-badge--safety_exam      { background: #f6ffed; }
 .step-badge--qa        { background: #f0f7ff; }
 

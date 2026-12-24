@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import re
 import sys
 import time
 import uuid
@@ -28,18 +27,6 @@ from backend.core.observability import (
 
 logger = get_logger(__name__)
 
-# 允许透传的 X-Trace-Id 格式（字母数字/_/-，8~64 位）；不合法的客户端输入一律丢弃重新生成，
-# 防止任意字符串进 trace/metrics/日志（注入面 + 高基数）。
-_TRACE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
-
-
-def resolve_trace_id(header_value: str | None) -> str:
-    """校验上游传入的 trace_id：合法则沿用（分布式链路透传），否则生成新的。"""
-    value = (header_value or "").strip()
-    if value and _TRACE_ID_RE.match(value):
-        return value
-    return uuid.uuid4().hex[:16]
-
 
 class ObservabilityMiddleware:
     """纯 ASGI 中间件：在 main.py 里 app.add_middleware(ObservabilityMiddleware) 即可生效。"""
@@ -52,13 +39,13 @@ class ObservabilityMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # 上游（网关/前端）带了 X-Trace-Id 就沿用（需通过格式校验），没带或非法就生成一个
-        incoming_trace_id = ""
+        # 上游（网关/前端）带了 X-Trace-Id 就沿用，没带就生成一个
+        trace_id = ""
         for k, v in (scope.get("headers") or []):
             if k.lower() == b"x-trace-id":
-                incoming_trace_id = v.decode("latin-1")
+                trace_id = v.decode("latin-1")
                 break
-        trace_id = resolve_trace_id(incoming_trace_id)
+        trace_id = trace_id or uuid.uuid4().hex[:16]
         token = set_trace_id(trace_id)
 
         method = scope.get("method", "GET")

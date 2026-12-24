@@ -103,14 +103,14 @@ if __name__ == "__main__":
     has_token = any(e.get("type") == "token" for e in events)
     print(f"验证：无 token 事件 = {not has_token}  {'✅' if not has_token else '❌'}")
 
-    # 测试5：答辩意图 → 引导跳转
-    section("⑤ 答辩意图 → guidance 引导")
-    events = chat_stream(token, "s005", "我想练习一下答辩")
+    # 测试5：质疑评审 / 人工复核意图 → 引导跳转
+    section("⑤ 质疑评审意图 → guidance 引导")
+    events = chat_stream(token, "s005", "帮我查看待人工复核的质疑评审任务")
     print_events(events)
 
-    # 测试6：取照全链路 → pipeline_plan
-    section("⑥ 取照意图 → pipeline_plan（两步骤卡片）")
-    events = chat_stream(token, "s006", "我要准备取照了，帮我从运行报告到答辩全套搞定")
+    # 测试6：质量闸门全链路 → pipeline_plan（三步骤卡片）
+    section("⑥ 质量闸门全链路 → pipeline_plan（三步骤卡片）")
+    events = chat_stream(token, "s006", "帮我走一遍运行报告质量评审全链路：审查、质疑评审、结果汇总")
     print_events(events)
     has_plan = any(e.get("type") == "pipeline_plan" for e in events)
     print(f"验证：收到 pipeline_plan = {has_plan}  {'✅' if has_plan else '❌'}")

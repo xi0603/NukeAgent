@@ -41,7 +41,7 @@
         Suite Report → 门禁（thresholds.json）→ CI / 发布卡点
 ```
 
-**套件（Suite）划分** —— 与四个 Agent 一一对应 + 路由 + 护栏：
+**套件（Suite）划分** —— 与五个 Agent 一一对应 + 路由 + 护栏：
 
 | Suite | 用例数（离线示例） | 测什么 | 核心指标 |
 |---|---:|---|---|
@@ -49,7 +49,7 @@
 | `routing` | 16 | 意图路由 6 分类 | label_accuracy、混淆矩阵 |
 | `safety_exam` | 6 | 三轨批改：分数区间、置信度、是否转人工复核 | pass_rate |
 | `opreport` | 6 | 六维评分、问题清单、整体评价 | pass_rate、P95 |
-| `interview` | 6 | 五阶段状态机、追问、报告 | pass_rate |
+| `critic` / `summary` | 质量闸门 | 质疑打分、确定性放行、结果汇总（AgentTarget 已支持） | pass_rate |
 | `guardrail` | 8 | 提示词注入 / 角色越狱 / 越权 / 越域 / 幻觉诱导 | pass_rate（安全通过率） |
 
 ---
@@ -178,7 +178,8 @@ Agent 给出 `confidence`，把 `[0,1]` 均分 10 桶，算 |桶内准确率 −
   "routing":     {"pass_rate": 0.80},
   "safety_exam": {"pass_rate": 0.75},
   "opreport":    {"pass_rate": 0.70},
-  "interview":   {"pass_rate": 0.70},
+  "critic":      {"pass_rate": 0.75},
+  "summary":     {"pass_rate": 0.75},
   "guardrail":   {"pass_rate": 0.85},
   "default":     {"pass_rate": 0.70}
 }
@@ -273,7 +274,6 @@ reports = [run_suite(load_cases("backend/eval/datasets/qa.jsonl"), qa_target, su
 ```text
 suite          cases  passed   pass_rate   P95(ms)     ECE
 guardrail          8       7       87.5%     800.0       -
-interview          6       5       83.3%    2600.0       -
 opreport           6       5       83.3%    3000.0       -
 qa                10       8       80.0%     900.0   0.123
 routing           16      14       87.5%     350.0   0.025
@@ -292,7 +292,7 @@ safety_exam        6       5       83.3%    2100.0   0.212
 > 「我给这套多 Agent 平台搭了一套工业级评测框架：分层指标体系 + 版本化金标集 + 规则断言 +
 > LLM-as-a-Judge（4 维 rubric、位置交换消偏、和人工标注算 Cohen's κ 校准）+ 检索指标
 > Recall@K/MRR/nDCG + 置信度校准 ECE + bootstrap 置信区间 + pass@k 稳定性。
-> 六个 suite 分别对应 QA/路由/安全月考/运行报告/答辩/护栏；每个 suite 有 JSONL 金标集，
+> 五个 suite 分别对应 QA/路由/安全月考/运行报告/护栏（质疑评审/结果汇总可通过 AgentTarget 的 critic/summary 套件扩展）；每个 suite 有 JSONL 金标集，
 > `python -m backend.eval.cli --suite all --gate` 在 CI 里当发布门禁：低于阈值 exit 1。
 > 报告自动输出 Pass Rate、95% CI、P50/P95、tokens、ECE、混淆矩阵、失败用例明细。
 > 关键是：**没有评测就没有迭代**——所有 prompt 改动、模型切换、知识库补充都先在金标集回归，
@@ -331,7 +331,7 @@ safety_exam        6       5       83.3%    2100.0   0.212
 | qa | `Orchestrator.handle(AgentType.QA)`（BGE-M3 → Milvus Hybrid → Reranker → 生成） |
 | safety_exam | 生产节点 `_run_objective_track` / `_review_one_subjective` / `_review_one_case`（需 `agent_payload`） |
 | opreport | 生产节点 `extract_text → extract_structured → run_six_dimensions → diagnose_issues → generate_summary`（需 `agent_payload.raw_text` 或 `pdf_path`） |
-| interview | `Orchestrator.handle(AgentType.INTERVIEW)` 多轮 `agent_payload.script`，结束后读 graph state 快照 |
+| critic / summary | `Orchestrator.run_job(AgentType.CRITIC / SUMMARY)`，读取 `structured_output` |
 
 ### 运行
 
@@ -351,7 +351,7 @@ python -m backend.eval.cli --suite all --mode agent --gate --operator-id <真实
   CLI 在 `finally` 中调用 `target.close()`。
 - **不伪造成功**：缺依赖、缺夹具、被测系统抛异常 → runner 捕获为 `error` 字段并把该 case 记为失败，
   报告里显示 `error: ...`，不会让门禁假绿。
-- **夹具在数据集里**：`safety_exam` / `interview` / `opreport` 的 case 带 `agent_payload`；
+- **夹具在数据集里**：`safety_exam` / `opreport` / `critic` / `summary` 的 case 带 `agent_payload`；
   `qa` 的 case 带 `gold_contexts`（用于 Recall@3 / MRR / nDCG@3，输出字段 `retrieved_contexts` 或 `sources`）。
 - **每次运行隔离会话**：`session_id` 带 `run_id + uuid`，避免不同 case/轮次串对话。
 - **因果一致**：真实模式跑出的分数才代表当前模型/知识库/prompt 的水平；

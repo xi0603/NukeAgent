@@ -70,11 +70,12 @@ class ExecutionMode(str, Enum):
 
 
 class AgentType(str, Enum):
-    """四个 Agent 的类型标识（继承 str，可直接当字符串用）。"""
+    """五个 Agent 的类型标识（继承 str，可直接当字符串用）。"""
     QA           = "qa"          # 规程知识问答（第 5 章）
     SAFETY_EXAM  = "safety_exam" # 安全生产月考核（第 6 章）
     OPREPORT     = "opreport"    # 运行报告审查（第 4 章）
-    INTERVIEW    = "interview"   # 执照答辩（第 7 章）
+    CRITIC       = "critic"      # 质疑评审：对运行报告/试卷批改结果挑刺、打分、判合理性
+    SUMMARY      = "summary"     # 结果汇总：融合上游结果 + 质疑意见 + 人工决策，产出最终结果
 
 class AgentRequest(BaseModel):
     """所有 Agent 请求的统一入参 Schema"""
@@ -126,7 +127,8 @@ class Orchestrator:
 
         # 串联 Pipeline 定义（触发条件 → Agent 执行顺序）
         self._pipelines: dict[str, list[AgentType]] = {
-            "license_preparation": [AgentType.OPREPORT, AgentType.INTERVIEW],  # 取照全链路：先审运行报告再答辩
+            # 质量闸门全链路：运行报告审查 → 质疑评审 → 结果汇总
+            "opreport_quality_gate": [AgentType.OPREPORT, AgentType.CRITIC, AgentType.SUMMARY],
         }
 
         logger.info("orchestrator.initialized")
@@ -152,9 +154,13 @@ class Orchestrator:
                 from backend.agents.opreport.graph import build_opreport_graph  # 第 4 章
                 self._agent_graphs[agent_type] = build_opreport_graph()
 
-            elif agent_type == AgentType.INTERVIEW:
-                from backend.agents.interview.graph import build_interview_graph  # 第 7 章
-                self._agent_graphs[agent_type] = build_interview_graph()
+            elif agent_type == AgentType.CRITIC:
+                from backend.agents.critic.graph import build_critic_graph        # 质疑评审 Agent
+                self._agent_graphs[agent_type] = build_critic_graph()
+
+            elif agent_type == AgentType.SUMMARY:
+                from backend.agents.summary.graph import build_summary_graph      # 结果汇总 Agent
+                self._agent_graphs[agent_type] = build_summary_graph()
 
             else:
                 raise ValueError(f"未知 AgentType: {agent_type}")
@@ -551,7 +557,7 @@ class Orchestrator:
         已完成步骤的结果持久化保存，失败不丢弃前序成果。
         """
         # 根据 context 中的 pipeline_key 选择对应 Pipeline（默认取照全链路）
-        pipeline_key = request.context.get("pipeline_key", "license_preparation")
+        pipeline_key = request.context.get("pipeline_key", "opreport_quality_gate")
 
         if pipeline_key not in self._pipelines:          # 未知 key → 抛 PipelineError（来自 3.3）
             raise PipelineError(f"未知 Pipeline 类型: {pipeline_key}")
@@ -603,17 +609,20 @@ class Orchestrator:
                 )
 
                 if agent_type == AgentType.OPREPORT:
-                    review_id = step_response.structured.get("review_id")
-                    if review_id:
-                        current_context["opreport_review_id"] = review_id  # Interview 期望的 key
-                    score = step_response.structured.get("weighted_score", 0)
-                    if score < 60:
+                    current_context["target_type"] = "opreport"
+                    current_context["target_id"] = step_response.structured.get("review_id", "")
+                    current_context["target_payload"] = step_response.structured
+
+                elif agent_type == AgentType.CRITIC:
+                    # 质疑评审结果作为结果汇总 Agent 的输入；仅 pass 才继续自动汇总
+                    current_context["critic_result"] = step_response.structured
+                    if step_response.structured.get("verdict") != "pass":
                         logger.info(
-                            "orchestrator.pipeline_threshold_not_met",
-                            score=score,
-                            threshold=60,
+                            "orchestrator.pipeline_critic_rejected",
+                            target_id=step_response.structured.get("target_id", ""),
+                            score=step_response.structured.get("reasonableness_score"),
                         )
-                        break  # 运行报告不合格，终止 Pipeline，不进入答辩
+                        break  # 质疑未通过 → 停在人在环，等待人工处理
 
         return result                                    # 返回各步聚合前的原始结果
     def _aggregate_pipeline(

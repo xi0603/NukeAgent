@@ -7,29 +7,51 @@
 
 ## 项目背景
 
-核电厂运行与培训部门每天面对四类重复性高、耗费人力且对安全敏感的业务：
+核电厂运行与培训部门每天面对三类重复性高、耗费人力且对安全敏感的业务，同时 AI 产出的结果本身也需要被严格复核：
 
 | 场景 | 痛点 |
 |------|------|
 | 规程答疑 | 运行规程/技术规格书问题反复出现，培训工程师精力有限 |
 | 安全月考 | 量大、主观题评分容易不一致 |
 | 运行报告审查 | 考官无暇逐份精读评分 |
-| 执照答辩 | 缺少随时可陪练并给出专业反馈的「考官」 |
+| AI 结果可信度 | 运行报告审查 / 试卷批改的 AI 结论可能有遗漏、偏差，需要独立质疑与人工兜底 |
 
-NukeAgent 将这四类业务分别封装为独立的 AI Agent，每个 Agent 融合了核电运行规程与安全知识、内置了完整业务流程、并配备了工程化容错机制。
+NukeAgent 将这五类能力封装为独立的 AI Agent，每个 Agent 融合了核电运行规程与安全知识、内置了完整业务流程、并配备了工程化容错机制。
 
 ---
 
-## 四大核心 Agent
+## 五大核心 Agent（质量闸门架构）
 
 | Agent | 业务能力 | 核心技术范式 |
 |-------|---------|------------|
 | **规程知识问答（QA）** | 基于核电运行规程/技术规格书/核安全法规知识库实时答疑 | RAG 混合检索 + BGE-M3 + Reranker 精排 + SSE 流式 |
 | **安全生产月考试考核（Safety Exam）** | 自动批改选择/判断/简答/案例分析题 | 三轨并行批改 + HitL 考官确认环 |
 | **运行报告审查（OpReport）** | 六维度评分并给出改进建议 | PDF 解析 + 结构化抽取 + 多维度并行评分 |
-| **操纵员执照答辩（Interview）** | 五阶段全程执照答辩陪练 | 状态机对话 + Think Tool 双轨质量评估 |
+| **质疑评审（Critic）** | 对运行报告审查、试卷批改结果逐项"找茬"、打分、评价合理性 | 独立质疑 Prompt + 逐项打分 + 确定性放行卡口 |
+| **结果汇总（Summary）** | 融合上游结果 + 质疑意见 + 人工决策，产出最终可交付结论 | 受控汇总（人工决策最高优先）+ 确定性得分校准 |
 
-四个 Agent 之上由 **Orchestrator 编排层**统一做意图路由与多 Agent 串联 Pipeline。
+五个 Agent 之上由 **Orchestrator 编排层**统一做意图路由与多 Agent 串联 Pipeline（`opreport_quality_gate`：运行报告审查 → 质疑评审 → 结果汇总）。
+
+### 质量闸门（人在环）流程
+
+```
+运行报告审查 / 安全月考试卷批改
+        │
+        ▼
+质疑评审 Agent（严刑拷打：质疑 finds + 逐项打分 + 合理性总分 0-100）
+        │
+        ├── 合理（verdict=pass 且得分≥80 且置信度≥0.6 且无 high 级质疑）
+        │        └── 自动放行 → 结果汇总 Agent → 最终结果（release_status=auto_released）
+        │
+        └── 不合理（reject / 评审失败 / 汇总失败）
+                 └── 写入 quality_audits(status=pending_human)
+                     → 考官/管理员在「质疑评审复核」页人工处理（approve / modify）
+                     → 结果汇总 Agent → 最终结果（human_approved / human_modified）
+```
+
+- 安全月考：质疑评审通过后自动恢复被 interrupt 的批改图并发布；不通过则保持待考官确认，在「考核确认」或「质疑评审复核」页人工处理后发布并汇总。
+- 运行报告：审查完成后自动评审；被拦截的记录出现在考官端「质疑评审复核」页，处理完成后生成最终结果并回显到运行人员报告页。
+- 质疑评审 / 结果汇总 Agent 自身异常时按 **fail-closed（保守转人工）** 处理，绝不伪造通过。
 
 ---
 
@@ -68,13 +90,18 @@ NukeAgent 将这四类业务分别封装为独立的 AI Agent，每个 Agent 融
                      │
 ┌────────────────────▼────────────────────────────┐
 │          编排层   Orchestrator                   │
-│    MiniLM 意图识别 → 单 Agent 路由 / Pipeline     │
-└──────┬───────────┬───────────┬───────────┬──────┘
-       │           │           │           │
-  ┌────▼───┐  ┌───▼────┐  ┌───▼────┐  ┌───▼──────┐
-  │  QA    │  │ Safety │  │OpReport│  │Interview │  ← LangGraph StateGraph × 4
-  │ Agent  │  │  Exam  │  │ Agent  │  │  Agent   │
-  └────────┘  └────────┘  └────────┘  └──────────┘
+│      意图路由 → 单 Agent / 质量闸门 Pipeline       │
+└────┬────────┬────────┬────────┬────────┬────────┘
+     │        │        │        │        │
+ ┌───▼──┐ ┌───▼───┐ ┌──▼────┐ ┌─▼─────┐ ┌▼───────┐
+ │ QA   │ │Safety │ │OpReport│ │Critic │ │Summary │  ← LangGraph StateGraph × 5
+ │Agent │ │ Exam  │ │ Agent  │ │质疑评审│ │结果汇总 │
+ └──────┘ └───────┘ └───────┘ └───────┘ └────────┘
+                         │
+               ┌─────────▼──────────┐
+               │ 人在环：quality_audits │
+               │ pending_human → 考官  │
+               └────────────────────┘
                        公共层
        ├── LLM Factory（DeepSeek API 统一封装）
        ├── BGE-Reranker / MiniLM / MemorySaver
@@ -135,6 +162,7 @@ docker-compose --env-file .env.local up -d postgres etcd minio milvus attu
 ```bash
 python scripts/init_milvus.py       # 创建 Milvus Collection
 python scripts/seed_data.py         # 写入测试用户
+python scripts/seed_safety_exam.py  # 写入安全月考示例卷
 python scripts/seed_safety_exam.py  # 写入安全生产月标准考核卷
 ```
 
@@ -201,23 +229,25 @@ NukeAgent/
 │   ├── main.py                  # FastAPI 入口 & lifespan（模型预热 + DB 迁移）
 │   ├── config.py                # pydantic-settings 配置（从 .env.local 读取）
 │   ├── dependencies.py          # JWT 鉴权依赖注入
-│   ├── api/v1/                  # 路由：qa / safety_exam / opreport / interview / auth
-│   ├── agents/                  # 四大 Agent
+│   ├── api/v1/                  # 路由：qa / safety_exam / opreport / quality_audit / auth
+│   ├── agents/                  # 五大 Agent
 │   │   ├── qa/                  # 规程知识问答（graph / nodes / state / prompts）
 │   │   ├── safety_exam/         # 安全生产月考试考核
 │   │   ├── opreport/            # 运行报告审查
-│   │   └── interview/           # 操纵员执照答辩
+│   │   ├── critic/              # 质疑评审（质疑 / 打分 / 合理性判定）
+│   │   └── summary/             # 结果汇总（最终可交付结论）
 │   ├── core/
 │   │   ├── llm_factory.py       # LLM 统一工厂（DeepSeek via OpenAI 兼容接口）
 │   │   ├── orchestrator.py      # 编排器（意图路由 + Pipeline）
 │   │   ├── knowledge_base.py    # BGE-M3 向量检索
 │   │   ├── reranker.py          # BGE-Reranker 精排
 │   │   ├── memory.py            # MemorySaver 对话记忆管理
+│   │   ├── quality_gate.py      # 质量闸门：质疑评审 → 人在环 → 结果汇总
 │   │   └── retry.py             # 三层兜底重试
 │   ├── db/migrations.py         # 启动时自动执行的幂等 DDL 补丁
 │   └── mcp/                     # MCP Server（知识库检索 + Web 搜索）
 ├── frontend/src/
-│   ├── views/                   # 页面（qa / safety-exam / opreport / interview / login）
+│   ├── views/                   # 页面（qa / safety-exam / opreport / examiner / login）
 │   ├── api/                     # HTTP 客户端封装
 │   └── stores/                  # Pinia 状态管理
 ├── models/                      # 本地模型权重（.gitignore，需下载）
@@ -261,21 +291,8 @@ python scripts/build_knowledge_base.py --file <文档路径> --course_id <规程
 | 层级 | 触发条件 | 处理方式 |
 |------|---------|---------|
 | 第一层：自动重试 | 网络抖动 / LLM 超时（含 OpenAI SDK 异常） | 指数退避 + 抖动重试，最多 2 次；带熔断与总 deadline |
-| 第二层：Agent 降级 | 重试后仍失败 | 问答直答 / 批改标记人工复核 / 运行报告给格式提示 / 答辩给基础反馈 |
+| 第二层：Agent 降级 | 重试后仍失败 | 问答直答 / 批改标记人工复核 / 运行报告给格式提示 / 质疑评审与汇总失败一律转人工 |
 | 第三层：系统兜底 | 所有降级均失败 | 友好提示 + 已完成结果持久化 + 错误记录 |
-
----
-
-## 质量与安全（v7 加固 · 详见 `docs/quality_hardening_v7.md`）
-
-| 能力 | 说明 |
-|------|------|
-| **答案级引用一致性校验** | QA 图新增 `verify_groundedness → repair_answer`：词面覆盖度 + 数值支撑度 + 来源引用三重校验；未通过严格重生成一次，仍不通过显式降级 `answer_mode=rag_unverified`（⚠️ 引用未验证），不静默放行 |
-| **路由置信度** | LLM 路由返回结构化 `{label, confidence, reason}`；低置信度（< 0.6）转 clarify 追问，不静默路由错 Agent |
-| **Prompt 版本注册表** | 37 个 prompt 带 version + SHA256 指纹；同版本改内容 fail-fast；`prompt.name/version/fingerprint` 写入 trace span，`/observability/overview` 可查 |
-| **审计哈希链** | `audit_logs` 每条记录带 `prev_hash/entry_hash`（`pg_advisory_xact_lock` 串行化）；`GET /api/v1/observability/audit/verify` 可重算定位篡改点 |
-| **Trace 加固** | `X-Trace-Id` 白名单校验；trace 属性只读不覆盖（防伪造 trace id 污染租户归属） |
-| **fail-safe 默认值** | `QA_ALLOW_UNCITED_ANSWER=false`（无引用不作答）；`.env.example` 的 `CHECKPOINT_BACKEND=postgres` 与 production 强制要求一致 |
 
 ---
 
@@ -297,9 +314,13 @@ docker-compose ps | grep -E "milvus|etcd"
 
 SSE 接口默认走同源 `/api/v1/...`（开发经 Vite proxy，容器经 nginx `/api/` 反代，均关闭缓冲）；即使直连后端 `http://localhost:8000` 也是支持的。
 
-**Q: 执照答辩如何快速结束？**
+**Q: 运行报告 / 安全月考结果为什么显示"待人工复核"？**
 
-点击输入框右侧的**"结束答辩"**按钮，AI 将跳过剩余阶段直接生成报告（约 10-30 秒）。
+质疑评审 Agent 认为上游 AI 产出不合理（合理性得分 < 80、置信度 < 0.6、存在 high 级质疑或评审异常）时会转人工。考官/管理员在「质疑评审复核」页查看质疑点并 approve / modify 后，结果汇总 Agent 会自动产出最终结果。
+
+**Q: 如何查看质疑评审的质疑点和最终汇总结果？**
+
+运行人员在运行报告报告页 / 安全月考结果页可以看到质量闸门状态与最终汇总卡片；考官在「质疑评审复核」页可以查看完整质疑发现、逐项打分并处理待人工任务。
 
 **Q: 安全月考一直显示"AI 批改中"**
 

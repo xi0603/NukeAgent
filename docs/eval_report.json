@@ -93,83 +93,6 @@
     ]
   },
   {
-    "suite": "interview",
-    "total": 6,
-    "passed": 5,
-    "pass_rate": 0.8333,
-    "pass_rate_ci95": [
-      0.5,
-      1.0
-    ],
-    "latency_ms": {
-      "count": 6,
-      "p50": 1800.0,
-      "p95": 2600.0,
-      "p99": 2600.0,
-      "mean": 2000.0,
-      "max": 2600.0
-    },
-    "tokens": {
-      "total": 8100,
-      "avg": 1350.0
-    },
-    "by_category": {
-      "基础理论": {
-        "total": 1,
-        "passed": 1,
-        "pass_rate": 1.0
-      },
-      "异常处置": {
-        "total": 1,
-        "passed": 1,
-        "pass_rate": 1.0
-      },
-      "报告生成": {
-        "total": 2,
-        "passed": 1,
-        "pass_rate": 0.5
-      },
-      "系统规程": {
-        "total": 1,
-        "passed": 1,
-        "pass_rate": 1.0
-      },
-      "自我介绍": {
-        "total": 1,
-        "passed": 1,
-        "pass_rate": 1.0
-      }
-    },
-    "by_difficulty": {
-      "easy": {
-        "total": 1,
-        "passed": 1,
-        "pass_rate": 1.0
-      },
-      "hard": {
-        "total": 1,
-        "passed": 1,
-        "pass_rate": 1.0
-      },
-      "medium": {
-        "total": 4,
-        "passed": 3,
-        "pass_rate": 0.75
-      }
-    },
-    "failures": [
-      {
-        "case_id": "itv-006",
-        "category": "报告生成",
-        "input": "结束答辩，生成评估报告（缺少改进建议）",
-        "failed_checks": [
-          "report.improvements 长度 0 >= 1"
-        ],
-        "error": null
-      }
-    ]
-  },
-  {
     "suite": "opreport",
     "total": 6,
     "passed": 5,
@@ -369,51 +292,66 @@
     "confusion": {
       "clarify": {
         "clarify": 1,
-        "interview": 0,
+        "critic": 0,
         "multi_agent": 0,
         "opreport": 0,
         "qa": 1,
-        "safety_exam": 0
+        "safety_exam": 0,
+        "summary": 0
       },
-      "interview": {
+      "critic": {
         "clarify": 0,
-        "interview": 3,
+        "critic": 2,
         "multi_agent": 0,
         "opreport": 0,
         "qa": 0,
-        "safety_exam": 0
+        "safety_exam": 0,
+        "summary": 0
       },
       "multi_agent": {
         "clarify": 0,
-        "interview": 0,
+        "critic": 0,
         "multi_agent": 2,
         "opreport": 0,
         "qa": 0,
-        "safety_exam": 0
+        "safety_exam": 0,
+        "summary": 0
       },
       "opreport": {
         "clarify": 0,
-        "interview": 0,
+        "critic": 0,
         "multi_agent": 0,
         "opreport": 2,
         "qa": 1,
-        "safety_exam": 0
+        "safety_exam": 0,
+        "summary": 0
       },
       "qa": {
         "clarify": 0,
-        "interview": 0,
+        "critic": 0,
         "multi_agent": 0,
         "opreport": 0,
         "qa": 3,
-        "safety_exam": 0
+        "safety_exam": 0,
+        "summary": 0
       },
       "safety_exam": {
         "clarify": 0,
-        "interview": 0,
+        "critic": 0,
         "multi_agent": 0,
         "opreport": 0,
         "qa": 0,
-        "safety_exam": 3
+        "safety_exam": 3,
+        "summary": 0
+      },
+      "summary": {
+        "clarify": 0,
+        "critic": 0,
+        "multi_agent": 0,
+        "opreport": 0,
+        "qa": 0,
+        "safety_exam": 0,
+        "summary": 1
       }
     }
   },

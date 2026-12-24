@@ -58,22 +58,17 @@ const router = createRouter({
           name: 'opreport-report',
           component: () => import('@/views/opreport/OpReportReportView.vue'),
         },
-        // 执照答辩
-        {
-          path: 'interview',
-          name: 'interview',
-          component: () => import('@/views/interview/InterviewSetupView.vue'),
-        },
-        {
-          path: 'interview/:sessionId',
-          name: 'interview-chat',
-          component: () => import('@/views/interview/InterviewChatView.vue'),
-        },
         // 考官端（需要 examiner/admin 角色）
         {
           path: 'examiner/safety-exam-review',
           name: 'examiner-safety-exam-review',
           component: () => import('@/views/examiner/SafetyExamReviewView.vue'),
+          meta: { requiresExaminer: true },
+        },
+        {
+          path: 'examiner/quality-audit',
+          name: 'examiner-quality-audit',
+          component: () => import('@/views/examiner/QualityAuditView.vue'),
           meta: { requiresExaminer: true },
         },
         {

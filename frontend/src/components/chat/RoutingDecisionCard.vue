@@ -39,12 +39,12 @@ const props = defineProps<{
 }>()
 
 const agentIcon: Record<string, string> = {
-  qa: '🤖', safety_exam: '📝', opreport: '📄', interview: '🎤',
+  qa: '🤖', safety_exam: '📝', opreport: '📄', critic: '⚖️', summary: '🧾',
 }
 
 const agentTagType = computed(() => {
   const map: Record<string, string> = {
-    qa: 'success', safety_exam: 'warning', opreport: 'info', interview: 'danger',
+    qa: 'success', safety_exam: 'warning', opreport: 'info', critic: 'danger', summary: 'primary',
   }
   return map[props.agentType] ?? 'info'
 })

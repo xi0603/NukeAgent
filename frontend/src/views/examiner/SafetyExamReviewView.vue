@@ -20,6 +20,16 @@
             <el-tag type="warning" size="small">{{ row.pre_review?.needs_review_count }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="质疑评审" width="140">
+          <template #default="{ row }">
+            <template v-if="row.quality_audit">
+              <el-tag :type="row.quality_audit.verdict === 'pass' ? 'success' : 'danger'" size="small">
+                {{ row.quality_audit.verdict === 'pass' ? '合理' : '不合理' }} {{ row.quality_audit.reasonableness_score }}
+              </el-tag>
+            </template>
+            <span v-else style="color: #bbb">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="100">
           <template #default="{ row }">
             <el-button type="primary" text size="small" @click="openReview(row.submission_id)">
@@ -58,6 +68,33 @@
             </el-tag>
           </el-descriptions-item>
         </el-descriptions>
+
+        <!-- 质疑评审 Agent 意见 -->
+        <el-alert
+          v-if="currentReview.quality_audit"
+          :type="currentReview.quality_audit.verdict === 'pass' ? 'success' : 'error'"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 16px"
+        >
+          <template #title>
+            ⚖️ 质疑评审 Agent：{{ currentReview.quality_audit.verdict === 'pass' ? '结果合理 · 自动放行' : '结果不合理 · 需人工处理' }}
+            （合理性得分 {{ currentReview.quality_audit.reasonableness_score }} / 100）
+          </template>
+          <div style="line-height: 1.7">
+            {{ currentReview.quality_audit.critic_output?.overall_comment }}
+          </div>
+          <div
+            v-for="(f, i) in currentReview.quality_audit.critic_output?.findings || []"
+            :key="i"
+            style="margin-top: 4px; font-size: 12.5px"
+          >
+            <el-tag :type="f.severity === 'high' ? 'danger' : (f.severity === 'medium' ? 'warning' : 'info')" size="small">
+              {{ f.severity }}
+            </el-tag>
+            <b style="margin-left: 4px">{{ f.target }}</b>：{{ f.challenge }}
+          </div>
+        </el-alert>
 
         <!-- 逐题列表 -->
         <el-collapse v-model="expandedKeys">

@@ -37,16 +37,10 @@ class QAState(TypedDict):
 
     # ── ⑤ 生成结果 & 控制标记──────────────────────────────────────
     answer:            str           # 最终回答文本
-    answer_body:       str           # RAG 回答正文（不含「📚 参考来源」页脚，供 groundedness 校验）
     sources:           list[str]     # 来源标注列表（高置信度 RAG 时填充）
-    answer_mode:       str           # "rag" / "llm_direct" / "rag_unverified" ...
+    answer_mode:       str           # "rag" / "llm_direct"
     existing_summary:  Optional[str] # 当前会话的历史摘要（从 DB 读取）
     should_summarize:  bool          # 是否触发摘要压缩
     enable_web_search: bool          # True = 低置信度时先走 Web Search 再兜底
     fallback_used:     bool          # 是否触发了降级处理
     structured_output: Optional[dict]  # 传给 Orchestrator 的结构化数据
-
-    # ── ⑥ 答案级引用一致性校验（Generate → Verify → Repair）──────
-    groundedness:      dict          # GroundednessResult.to_dict()（grounded/score/coverage/...）
-    repair_attempted:  bool          # 本轮是否已经严格重生成过一次
-    verify_decision:   str           # "" / "pass" / "repair" / "degraded"（驱动条件路由）

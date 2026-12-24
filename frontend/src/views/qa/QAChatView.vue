@@ -148,9 +148,6 @@ const answerModeTagType = computed(() => {
     case 'rag':           return 'success'   // 绿色
     case 'web_augmented': return 'primary'   // 蓝色
     case 'general':       return 'warning'   // 橙色
-    case 'rag_unverified':
-    case 'fallback':
-    case 'guardrail_blocked': return 'danger'
     default:              return 'info'      // 灰色 (llm_direct)
   }
 })
@@ -160,12 +157,7 @@ const answerModeLabel = computed(() => {
     case 'rag':           return `RAG ${lastConfidence.value}%`
     case 'web_augmented': return `🌐 Web增强`
     case 'general':       return '通用回答'
-    case 'llm_direct':    return 'LLM直答'
-    case 'insufficient_evidence': return '无引用不作答'
-    case 'rag_unverified': return '⚠️ 引用未验证'
-    case 'fallback':      return '服务降级'
-    case 'guardrail_blocked': return '安全拒答'
-    default:              return lastAnswerMode.value || 'LLM直答'
+    default:              return 'LLM直答'
   }
 })
 
@@ -289,10 +281,6 @@ async function sendMessage() {
             lastAnswerMode.value = evt.answer_mode ?? ''
             lastConfidence.value = Math.round((evt.confidence ?? 0) * 100)
             lastSources.value = evt.sources ?? []
-            // 后端 verify/repair 后的最终答案（可能改写已流式累积的正文）
-            if (typeof evt.answer === 'string' && evt.answer) {
-              streamingText.value = evt.answer
-            }
           } else if (evt.type === 'error') {
             streamError = evt.message ?? '服务异常，请稍后重试'
           }

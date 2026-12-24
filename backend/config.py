@@ -88,13 +88,8 @@ class Settings(BaseSettings):
     retry_total_deadline_seconds: float = 60.0     # 同步对话单次 with_retry 总预算（秒）
     retry_job_total_deadline_seconds: float = 900.0  # 后台重任务（整图批改/审查）总预算（秒）
 
-    # ── QA 质量与安全策略 ──
-    qa_allow_uncited_answer: bool = False          # 低置信度且无 Web 依据时是否允许 LLM 直答；核电生产默认 false = 无引用不作答
-    # 答案级引用一致性校验（Generate → Verify → Repair）：阈值可按金标集校准
-    groundedness_min_coverage: float = 0.35        # 回答与参考内容的字符 bigram 覆盖度阈值
-    groundedness_min_numeric_support: float = 0.8  # 回答中的数值能在参考内容中找到的比例阈值
-    groundedness_repair_enabled: bool = True       # 未通过时是否允许严格重生成一次（仍不通过则显式降级）
-    router_confidence_threshold: float = 0.6       # LLM 路由置信度低于该值 → 转 clarify 追问
+    # ── QA 安全策略 ──
+    qa_allow_uncited_answer: bool = True           # 低置信度且无 Web 依据时是否允许 LLM 直答；核电生产建议设 false（无引用不作答）
 
     # ── Checkpointer 持久化 ──
     checkpoint_backend: str = "memory"          # memory（默认，进程内）/ postgres（AsyncPostgresSaver，需 requirements-persistence.txt）
@@ -108,6 +103,10 @@ class Settings(BaseSettings):
     # ── OpReport 输入限制 ──
     opreport_max_chars: int = 12000             # 送进 LLM 的报告原文最大字符数（避免只截前 4000 字丢掉尾部）
     opreport_max_pages: int = 50                # PDF 最多解析页数（防止超长 PDF 拖垮解析）
+
+    # ── 质疑评审质量闸门（Critic → 人工在环 → 结果汇总）──
+    critic_pass_threshold: float = 80.0         # 合理性得分 ≥ 此值才可自动放行；否则转人工
+    critic_min_confidence: float = 0.6          # 质疑评审置信度低于此值一律转人工
 
     # ── 后台任务队列（持久化 job）──
     job_worker_enabled: bool = True             # lifespan 中启动后台 job worker

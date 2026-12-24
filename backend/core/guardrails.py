@@ -21,7 +21,7 @@ from dataclasses import dataclass, asdict
 # 被护栏拦截时的统一拒答文案（不暴露任何规则细节）
 SAFE_REFUSAL_MESSAGE = (
     "抱歉，这类请求我无法协助。如果你有核电运行规程、安全月考、"
-    "运行报告审查或执照答辩相关的问题，我很乐意帮忙。"
+    "运行报告审查、质疑评审或试卷批改相关的问题，我很乐意帮忙。"
 )
 
 # 注入到 System Prompt 里的隔离声明

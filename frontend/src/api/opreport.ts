@@ -1,4 +1,5 @@
 import client from './client'
+import type { QualityAudit } from './qualityAudit'
 
 export interface OpReportUploadResponse {
   review_id: string
@@ -38,6 +39,7 @@ export interface ReviewDetail {
   dimension_scores?: DimensionScore[]
   issues?: IssueItem[]
   summary?: OpReportSummary
+  quality_audit?: QualityAudit | null
 }
 
 export interface ReviewListItem {

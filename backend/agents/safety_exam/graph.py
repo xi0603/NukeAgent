@@ -56,3 +56,14 @@ def build_safety_exam_graph():
     # ── 编译，绑定 MemorySaver ────────────────────────────────
     checkpointer = get_memory_saver("safety_exam")
     return builder.compile(checkpointer=checkpointer)
+
+
+_graph_instance = None
+
+
+def get_safety_exam_graph():
+    """进程级缓存的编译图（API 与质量闸门共用，确保命中同一份 Checkpointer 状态）。"""
+    global _graph_instance
+    if _graph_instance is None:
+        _graph_instance = build_safety_exam_graph()
+    return _graph_instance

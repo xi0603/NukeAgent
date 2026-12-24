@@ -56,9 +56,6 @@ except Exception:  # pragma: no cover - 离线自测兜底
 # ══════════════════════════════════════════════════════════════
 _trace_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("nuke_trace_id", default="")
 _span_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("nuke_span_id", default="")
-_current_span_var: contextvars.ContextVar[Optional["Span"]] = contextvars.ContextVar(
-    "nuke_current_span", default=None
-)
 _agent_var: contextvars.ContextVar[str] = contextvars.ContextVar("nuke_agent", default="")
 _tenant_var: contextvars.ContextVar[str] = contextvars.ContextVar("nuke_tenant", default="")
 
@@ -363,16 +360,6 @@ LLM_TOKENS_TOTAL = METRICS.counter(
 LLM_CALL_DURATION = METRICS.histogram(
     "nuke_llm_call_duration_seconds", "LLM 单次调用耗时（秒）", ("agent",))
 
-# QA 答案级引用一致性（groundedness verifier）
-QA_GROUNDEDNESS_TOTAL = METRICS.counter(
-    "nuke_qa_groundedness_total", "QA 回答引用一致性校验结果", ("result",))
-QA_GROUNDEDNESS_COVERAGE = METRICS.histogram(
-    "nuke_qa_groundedness_coverage", "QA 回答与参考内容的词面覆盖度", ())
-
-# 路由层（unified_chat 记）
-ROUTER_DECISIONS_TOTAL = METRICS.counter(
-    "nuke_router_decisions_total", "LLM 路由决策次数", ("label", "result"))
-
 # 并发治理（concurrency 记）
 CONCURRENCY_ACTIVE = METRICS.gauge(
     "nuke_concurrency_active", "当前并发占用数", ("level", "name"))
@@ -560,31 +547,13 @@ _TRACER_LOCK = threading.Lock()
 
 
 def set_trace_attribute(key: str, value: Any) -> None:
-    """给当前上下文的 trace 打属性（如 tenant_id / user_id，供多租户 trace 过滤）。
-
-    安全约束：已存在的非空属性不允许被后写者覆盖——客户端可以伪造 X-Trace-Id 命中已有 trace，
-    如果允许覆盖 tenant_id，就可能把别人的 trace 改到自己租户名下（或反之）。
-    """
+    """给当前上下文的 trace 打属性（如 tenant_id / user_id，供多租户 trace 过滤）。"""
     tid = _trace_id_var.get()
     if not tid:
         return
     try:
         trace = get_tracer().get_or_create(tid)
-        existing = trace.attributes.get(key)
-        if existing not in (None, "") and existing != value:
-            return
         trace.attributes[key] = value
-    except Exception:
-        pass
-
-
-def set_span_attribute(key: str, value: Any) -> None:
-    """给当前正在执行的 span 打属性（如 prompt.version / groundedness.score）。"""
-    span = _current_span_var.get()
-    if span is None:
-        return
-    try:
-        span.attributes[key] = value
     except Exception:
         pass
 
@@ -632,7 +601,6 @@ def trace_span(name: str, **attrs) -> Iterator[Span]:
         attributes=dict(attrs),
     )
     token = _span_id_var.set(span.span_id)
-    span_token = _current_span_var.set(span)
     tracer.add_span(span)
     try:
         yield span
@@ -644,10 +612,6 @@ def trace_span(name: str, **attrs) -> Iterator[Span]:
         span.end_time = time.time()
         span.duration_ms = round((span.end_time - span.start_time) * 1000.0, 3)
         _span_id_var.reset(token)
-        try:
-            _current_span_var.reset(span_token)
-        except ValueError:
-            pass
         if parent_span_id is None:
             tracer.finish_trace(trace_id, status=span.status)
 

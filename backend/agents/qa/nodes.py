@@ -11,7 +11,6 @@ from backend.agents.qa.prompts import (
     HYDE_PROMPT,
     MULTI_QUERY_REWRITE_PROMPT,
     RAG_ANSWER_PROMPT,
-    RAG_REPAIR_PROMPT,
     DIRECT_ANSWER_PROMPT,
     GENERAL_ANSWER_PROMPT,
     RAG_STRATEGY_PROMPT,
@@ -28,13 +27,6 @@ from backend.config import get_settings
 from backend.core.logger import get_logger
 from backend.core.query_classifier import get_query_classifier
 from backend.core.guardrails import UNTRUSTED_NOTICE, guard_output, wrap_untrusted
-from backend.core.groundedness import verify_groundedness
-from backend.core.observability import (
-    QA_GROUNDEDNESS_COVERAGE,
-    QA_GROUNDEDNESS_TOTAL,
-    set_span_attribute,
-)
-from backend.core.prompt_registry import bind_prompt_to_trace
 
 logger = get_logger(__name__)
 
@@ -264,11 +256,6 @@ async def classify_query_node(state: QAState) -> dict:
         "existing_summary":  existing_summary,
         "rewritten_queries": [],
         "hyde_document":     None,
-        # 每轮重置 groundedness 校验状态（checkpointer 会跨轮保留 state，必须显式清零）
-        "groundedness":      {},
-        "repair_attempted":  False,
-        "verify_decision":   "",
-        "answer_body":       "",
     }
     if auto_web and not state.get("enable_web_search", False):
         _base["enable_web_search"] = True
@@ -539,7 +526,6 @@ async def generate_rag_node(state: QAState) -> dict:
         if not isinstance(msg, SystemMessage):
             llm_messages.append(msg)
 
-    bind_prompt_to_trace("qa.rag_answer")
     rag_prompt = RAG_ANSWER_PROMPT.format(context=context_text, query=query)
     llm_messages.append(HumanMessage(content=rag_prompt))
 
@@ -554,7 +540,8 @@ async def generate_rag_node(state: QAState) -> dict:
                        reason=_out_guard.reason)
         answer_text = _out_guard.safe_reply
 
-    final_answer = _format_rag_answer(answer_text, sources)
+    sources_text = "\n".join([f"  • {s}" for s in sources])
+    final_answer = f"{answer_text}\n\n📚 **参考来源**\n{sources_text}"
 
     logger.info(
         "generate_rag.done",
@@ -563,13 +550,11 @@ async def generate_rag_node(state: QAState) -> dict:
         confidence=round(state.get("confidence", 0), 4),
     )
 
-    # 注意：最终 AIMessage 由 verify_groundedness_node 统一写入（校验 / 修复完成后再落历史），
-    # 避免 repair 阶段产生重复的 AI 消息；answer_body 供 groundedness 校验使用（不含参考来源页脚）。
     return {
         "answer":      final_answer,
-        "answer_body": answer_text,
         "sources":     sources,
         "answer_mode": "rag",
+        "messages":    [AIMessage(content=final_answer)],
         "should_summarize": should_trigger_summary(messages),
         "structured_output": {
             "answer":      final_answer,
@@ -578,161 +563,6 @@ async def generate_rag_node(state: QAState) -> dict:
             "answer_mode": "rag",
         },
     }
-
-
-# ──────────────────────────────────────────────────────────────
-# 节点：verify_groundedness / repair_answer — Generate → Verify → Repair
-# ──────────────────────────────────────────────────────────────
-
-def _format_rag_answer(answer_text: str, sources: list[str]) -> str:
-    """统一的 RAG 回答格式：正文 + 📚 参考来源页脚。"""
-    sources_text = "\n".join([f"  • {s}" for s in sources]) or "  • （无）"
-    return f"{answer_text}\n\n📚 **参考来源**\n{sources_text}"
-
-
-def _repair_enabled() -> bool:
-    try:
-        from backend.config import get_settings as _get_settings
-        return bool(getattr(_get_settings(), "groundedness_repair_enabled", True))
-    except Exception:
-        return True
-
-
-def _build_unverified_answer(answer_body: str, sources: list[str], gd: dict) -> str:
-    """二次校验仍不通过时的显式降级文案：保留回答，但明确标注「未通过引用校验」。"""
-    coverage_pct = int(round(float(gd.get("coverage", 0.0) or 0.0) * 100))
-    warning = (
-        "⚠️ **引用校验未通过**：本回答未能与知识库参考内容建立可靠对应"
-        f"（覆盖度 {coverage_pct}%），以下内容仅供参考，请以最新生效版规程/技术规格书为准。"
-    )
-    return _format_rag_answer(f"{warning}\n\n{answer_body}", sources)
-
-
-async def verify_groundedness_node(state: QAState) -> dict:
-    """
-    节点：verify_groundedness — 答案级引用一致性校验（Generate → Verify → Repair 的 Verify）。
-
-    确定性规则（不调 LLM、不花 token）：
-      · 词面覆盖度：回答正文 bigram 有多少能在参考内容中找到
-      · 数值支撑度：回答里的数值必须能在参考内容中原样找到（核电数值不可编造）
-      · 来源引用：回答点名了来源，或覆盖度足够高视为强支撑
-
-    三种出口（写入 verify_decision 供条件边路由）：
-      pass     → 通过，追加最终 AIMessage 到消息历史
-      repair   → 未通过且允许修复 → 条件边去 repair_answer_node 严格重生成一次
-      degraded → 不通过且不能/已修复 → 显式降级 answer_mode="rag_unverified"，绝不静默放行
-    """
-    if state.get("answer_mode") != "rag":
-        return {"groundedness": {"skipped": True, "grounded": True}, "verify_decision": "pass"}
-
-    body = state.get("answer_body") or ""
-    chunks = [c.get("content", "") for c in (state.get("ranked_chunks") or [])]
-    sources = state.get("sources") or []
-    result = verify_groundedness(body, chunks, sources)
-    gd = result.to_dict()
-
-    QA_GROUNDEDNESS_TOTAL.inc({"result": "grounded" if result.grounded else "ungrounded"})
-    QA_GROUNDEDNESS_COVERAGE.observe({}, result.coverage)
-    set_span_attribute("groundedness.grounded", result.grounded)
-    set_span_attribute("groundedness.coverage", round(result.coverage, 4))
-    set_span_attribute("groundedness.score", round(result.score, 4))
-    logger.info(
-        "verify_groundedness.checked",
-        grounded=result.grounded,
-        score=round(result.score, 4),
-        coverage=round(result.coverage, 4),
-        numeric_support=round(result.numeric_support, 4),
-        reason=result.reason,
-        repair_attempted=bool(state.get("repair_attempted")),
-    )
-
-    structured = dict(state.get("structured_output") or {})
-    structured["groundedness"] = gd
-
-    if result.grounded:
-        answer = state.get("answer", "")
-        return {
-            "groundedness": gd,
-            "verify_decision": "pass",
-            "answer": answer,
-            "structured_output": structured,
-            "messages": [AIMessage(content=answer)],
-        }
-
-    can_repair = _repair_enabled() and not bool(state.get("repair_attempted"))
-    if can_repair:
-        # 交给条件边路由到 repair_answer（本节点不写 messages，避免半截答案进历史）
-        return {"groundedness": gd, "verify_decision": "repair"}
-
-    # 已修复过或关闭修复 → 显式降级
-    degraded = _build_unverified_answer(body, sources, gd)
-    structured.update({"answer": degraded, "answer_mode": "rag_unverified"})
-    logger.warning(
-        "verify_groundedness.degraded",
-        reason=result.reason, coverage=round(result.coverage, 4),
-    )
-    return {
-        "groundedness": gd,
-        "verify_decision": "degraded",
-        "answer": degraded,
-        "answer_mode": "rag_unverified",
-        "structured_output": structured,
-        "messages": [AIMessage(content=degraded)],
-    }
-
-
-async def repair_answer_node(state: QAState) -> dict:
-    """
-    节点：repair_answer — 引用一致性未通过后的严格重生成（Repair，每轮最多一次）。
-
-    使用非流式模型调用：避免 repair 的 token 混入前端已累积的流式正文
-    （最终答案由 SSE meta.answer 覆盖前端展示，并随结构化输出一起返回）。
-    重生成失败不抛出：标记 repair_attempted=True，由 verify 节点再次判定并显式降级。
-    """
-    query = state["original_query"]
-    ranked_chunks = state.get("ranked_chunks", [])
-    summary = state.get("existing_summary")
-    sources: list[str] = []
-    context_parts = []
-    for i, chunk in enumerate(ranked_chunks, 1):
-        context_parts.append(
-            f"【参考{i}】\n{wrap_untrusted(chunk.get('content', ''), source='knowledge_base', max_chars=4000)}"
-        )
-        source_name = chunk.get("metadata", {}).get("source_name", "规程文档")
-        if source_name not in sources:
-            sources.append(source_name)
-    context_text = "\n\n".join(context_parts) or "（无参考内容）"
-
-    try:
-        spec = bind_prompt_to_trace("qa.rag_repair")
-        prompt = spec.template.format(context=context_text, query=query)
-        llm = get_llm("qa", streaming=False)
-        response = await llm.ainvoke([
-            SystemMessage(content=_build_system_content(summary)),
-            HumanMessage(content=prompt),
-        ])
-        answer_text = _get_message_content(response).strip()
-        _out_guard = guard_output(answer_text)
-        if not _out_guard.allowed:
-            logger.warning("guardrail.output_blocked", category=_out_guard.category,
-                           reason=_out_guard.reason)
-            answer_text = _out_guard.safe_reply
-        final_answer = _format_rag_answer(answer_text, sources)
-        structured = dict(state.get("structured_output") or {})
-        structured.update({"answer": final_answer, "sources": sources, "answer_mode": "rag"})
-        logger.info("repair_answer.done", answer_length=len(final_answer))
-        return {
-            "answer": final_answer,
-            "answer_body": answer_text,
-            "sources": sources,
-            "answer_mode": "rag",
-            "repair_attempted": True,
-            "structured_output": structured,
-        }
-    except Exception as e:
-        # 修复本身失败：保留原答案 → verify 复判仍未通过 → 显式降级，不抛断整个图
-        logger.warning("repair_answer.failed", error=str(e))
-        return {"repair_attempted": True}
 
 
 # ──────────────────────────────────────────────────────────────
@@ -806,7 +636,6 @@ async def generate_direct_node(state: QAState) -> dict:
         web_context = f"\n\n【Web 搜索补充参考】\n{wrap_untrusted(snippets, source='web_search', max_chars=3000)}"
         web_sources = [r.get("url", "") for r in web_results if r.get("url")]
     #
-    bind_prompt_to_trace("qa.direct_answer")
     direct_prompt = DIRECT_ANSWER_PROMPT.format(query=query) + web_context
     llm_messages.append(HumanMessage(content=direct_prompt))
 
@@ -895,7 +724,6 @@ async def generate_general_node(state: QAState) -> dict:
         current_time=_current_datetime_str(),
         web_context=web_context,
     )
-    bind_prompt_to_trace("qa.general_answer")
     llm = get_llm("qa", streaming=True)
     response = await llm.ainvoke([HumanMessage(content=prompt)])
     answer_text = _get_message_content(response).strip()

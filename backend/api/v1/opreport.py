@@ -152,12 +152,34 @@ async def get_review(review_id: str, current_user: dict = Depends(get_current_us
         return _json.loads(v)
 
     scores_data = _to_dict(row["scores"])
+
+    # 附带质疑评审 / 人在环 / 结果汇总状态（未执行质量闸门的旧记录返回 None）
+    quality_audit = None
+    try:
+        from backend.core.quality_gate import get_audit_by_target, TARGET_OPREPORT
+        audit = await get_audit_by_target(TARGET_OPREPORT, review_id)
+        if audit:
+            quality_audit = {
+                "audit_id": audit["id"],
+                "status": audit["status"],
+                "verdict": audit["verdict"],
+                "reasonableness_score": audit["reasonableness_score"],
+                "confidence": audit["confidence"],
+                "critic_output": audit.get("critic_output"),
+                "human_decision": audit.get("human_decision"),
+                "final_result": audit.get("final_result"),
+                "error_msg": audit.get("error_msg"),
+            }
+    except Exception as qe:                          # noqa: BLE001
+        logger.warning("opreport.audit_read_failed", review_id=review_id, error=str(qe))
+
     return {
         "review_id": review_id, "status": "done",
         "weighted_score": scores_data.get("weighted_score", 0),
         "dimension_scores": scores_data.get("dimension_scores", []),
         "issues": _to_dict(row["issues"]) if not isinstance(row["issues"], list) else row["issues"],
         "summary": _to_dict(row["summary"]),
+        "quality_audit": quality_audit,
     }
 
 
@@ -239,7 +261,7 @@ async def _run_opreport_job(payload: dict, meta: dict) -> None:
     try:
         # 统一治理执行：预算预扣 / 并发闸门 / 熔断重试 / trace / 指标
         from backend.core.orchestrator import AgentType, get_orchestrator
-        await get_orchestrator().run_job(
+        result_state = await get_orchestrator().run_job(
             agent_type=AgentType.OPREPORT,
             operator_id=operator_id,
             tenant_id=tenant_id,
@@ -255,6 +277,34 @@ async def _run_opreport_job(payload: dict, meta: dict) -> None:
         raise
     else:
         file_store.delete_upload("opreport", review_id, ".pdf")
+
+        # ── 质量闸门：质疑评审 Agent → 合理放行 / 不合理转人工 → 结果汇总 Agent ──
+        structured = (result_state or {}).get("structured_output") or {}
+        if structured:
+            try:
+                from backend.core import quality_gate
+                source_text = str((result_state or {}).get("raw_text") or "")
+                await quality_gate.run_quality_gate(
+                    target_type=quality_gate.TARGET_OPREPORT,
+                    target_id=review_id,
+                    operator_id=operator_id,
+                    tenant_id=tenant_id,
+                    payload=structured,
+                    source_text=source_text,
+                )
+            except Exception as qg_err:              # noqa: BLE001
+                # 质量闸门异常不能把已完成的审查判失败：记录日志并保守转人工
+                logger.error("opreport.quality_gate_failed", review_id=review_id,
+                             error=str(qg_err), exc_info=True)
+                try:
+                    from backend.core import quality_gate
+                    await quality_gate.ensure_pending_human(
+                        quality_gate.TARGET_OPREPORT, review_id, operator_id, tenant_id,
+                        structured, f"质量闸门异常：{type(qg_err).__name__}: {qg_err}",
+                    )
+                except Exception:                    # noqa: BLE001
+                    logger.error("opreport.ensure_pending_human_failed", review_id=review_id,
+                                 exc_info=True)
 
 
 register_job_handler("opreport.review", _run_opreport_job)

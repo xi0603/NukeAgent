@@ -57,12 +57,12 @@ if __name__ == "__main__":
     except Exception as e:
         results.append(("SafetyExam Agent", f"❌ {e}"))
 
-    # 答辩 Agent（查询历史列表）
+    # 质疑评审 / 人工复核（查询待处理列表，考官/管理员可见；普通用户 403 也说明路由存在）
     try:
-        resp = httpx.get(f"{BASE_URL}/interview/sessions", headers=headers, trust_env=False, timeout=10.0)
-        results.append(("Interview Agent", "✅" if resp.status_code == 200 else f"❌ HTTP {resp.status_code}"))
+        resp = httpx.get(f"{BASE_URL}/audits/pending", headers=headers, trust_env=False, timeout=10.0)
+        results.append(("Critic/Audit API", "✅" if resp.status_code in (200, 403) else f"❌ HTTP {resp.status_code}"))
     except Exception as e:
-        results.append(("Interview Agent", f"❌ {e}"))
+        results.append(("Critic/Audit API", f"❌ {e}"))
 
     print("\nAgent 健康检查结果：")
     for name, status in results:

@@ -195,19 +195,15 @@ const exampleQueries = [
   '反应堆保护系统的触发条件是什么？',
   '我想提交安全月考',
   '帮我审查一下运行报告',
-  '我要开始执照答辩',
-  '帮我准备取照',
+  '帮我查看待人工复核的质疑评审任务',
+  '帮我走一遍运行报告质量评审全链路',
 ]
 
 const answerModeTagType = computed(() => {
   if (lastAnswerMode.value === 'rag') return 'success'
   if (lastAnswerMode.value === 'general') return 'warning'
   if (lastAnswerMode.value === 'web_augmented') return 'primary'
-  if (
-    lastAnswerMode.value === 'fallback' ||
-    lastAnswerMode.value === 'guardrail_blocked' ||
-    lastAnswerMode.value === 'rag_unverified'
-  ) return 'danger'
+  if (lastAnswerMode.value === 'fallback' || lastAnswerMode.value === 'guardrail_blocked') return 'danger'
   return 'info'
 })
 
@@ -220,7 +216,6 @@ const answerModeLabel = computed(() => {
     fallback: '服务降级',
     guardrail_blocked: '安全拒答',
     insufficient_evidence: '无引用不作答',
-    rag_unverified: '⚠️ 引用未验证',
   }
   return map[lastAnswerMode.value] ?? lastAnswerMode.value
 })
@@ -338,10 +333,6 @@ async function sendMessage() {
             lastAnswerMode.value = evt.answer_mode ?? ''
             lastConfidence.value = Math.round((evt.confidence ?? 0) * 100)
             lastSources.value    = evt.sources ?? []
-            // 后端 verify/repair 后的最终答案（可能改写已流式累积的正文）
-            if (typeof evt.answer === 'string' && evt.answer) {
-              streamingText.value = evt.answer
-            }
 
           } else if (evt.type === 'error') {
             // 不要 throw 在同一个 try 里（会被 JSON 解析 catch 吞掉）；记下来在流结束后统一提示

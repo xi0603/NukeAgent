@@ -44,7 +44,8 @@ _AGENT_MODEL_ROUTING: dict[str, str] = {
     "safety_exam_subjective":  "default",   # 考核卷-简答题批改
     "safety_exam_case":        "default",   # 考核卷-案例分析题批改
     "opreport":                "default",   # 运行报告审查
-    "interview":               "default",   # 执照答辩
+    "critic":                  "default",   # 质疑评审 Agent
+    "summary":                 "default",   # 结果汇总 Agent
     "intent":                  "default",   # 意图识别
     "summarize":               "default",   # 对话摘要压缩
 }
@@ -106,7 +107,7 @@ class LLMFactory:
         cls,
         agent_type: str,             # Agent 类型，必须在路由表里
         temperature: float = 0,      # 温度：对话类可传 0.3~0.7，评分类保持 0
-        streaming: bool = False,     # 是否流式输出（问答/答辩对话用）
+        streaming: bool = False,     # 是否流式输出（问答等对话场景用）
     ) -> BaseChatModel:
         """按 Agent 类型获取模型实例（带缓存）。
         相同 (模型, 温度, 是否流式) 的组合只会创建一次，之后复用。"""

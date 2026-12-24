@@ -260,18 +260,3 @@ if __name__ == "__main__":
         focus="事件是否有量化参数", structured_summary="运行人员：张三", opreport_text="事件：主泵跳闸")
     print("analysis_depth 填充后含评审重点:", "事件是否有量化参数" in p2)
     print("analysis_depth 含评分标准 90-100:", "90-100" in p2)
-
-
-# ── Prompt 版本注册 ──
-from backend.core.prompt_registry import register_prompt as _register_prompt  # noqa: E402
-
-for _name, _version, _template in (
-    ("opreport.system", "1", SYSTEM_PROMPT),
-    ("opreport.extract_structured", "1", EXTRACT_STRUCTURED_PROMPT),
-    ("opreport.diagnose_issues", "1", DIAGNOSE_ISSUES_PROMPT),
-    ("opreport.generate_summary", "1", GENERATE_SUMMARY_PROMPT),
-    ("opreport.diagnose_think", "1", DIAGNOSE_THINK_PROMPT),
-):
-    _register_prompt(_name, _version, _template)
-for _dim_key, _dim_template in DIMENSION_REVIEW_PROMPTS.items():
-    _register_prompt(f"opreport.dimension.{_dim_key}", "1", _dim_template)

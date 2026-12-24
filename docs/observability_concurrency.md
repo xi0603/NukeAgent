@@ -42,7 +42,7 @@
 ```
 请求 → 依赖层闸门（全局配额）  →  Agent 层闸门（防连坐） → 执行
         llm: 12 / milvus: 8      qa: 8 / safety_exam: 2
-        db: 20 / web_search: 4   opreport: 2 / interview: 4
+        db: 20 / web_search: 4   opreport: 2: 4
 ```
 
 - 拿不到名额 → 等 `ACQUIRE_TIMEOUT_SECONDS`（默认 2s）→ 超时抛 `ConcurrencyLimitError`（快速失败）

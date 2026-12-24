@@ -9,7 +9,7 @@ sys.path.insert(0, ".")
 
 BASE_URL    = "http://localhost:8000/api/v1"
 EXAM_ID     = "e0000001-0000-0000-0000-000000000001"   # seed_data.py 写入的 安全生产月考核标准卷
-DOCX_PATH   = "samples/operator_answer.docx"
+DOCX_PATH   = "/Users/ligang/PycharmProjects/LLM/NukeAgent/backend/agents/safety_exam/operator_answer.docx"
 STUDENT_UN  = "operator01"
 STUDENT_PW  = "Operator@123456"
 TEACHER_UN  = "examiner01"

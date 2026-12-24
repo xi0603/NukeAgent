@@ -40,7 +40,8 @@ AGENT_LIMITS: Dict[str, int] = {
     "qa": 8,            # 问答：交互式，给最多并发
     "safety_exam": 2,   # 安全月考：批改任务重，并发压低保护 LLM
     "opreport": 2,      # 运行报告：六维评分很吃 token
-    "interview": 4,     # 执照答辩：多轮对话
+    "critic": 3,        # 质疑评审：对上游结果做第二轮深度核查
+    "summary": 4,       # 结果汇总：轻量汇总
     "default": 4,
 }
 
@@ -57,7 +58,8 @@ AGENT_DEPENDENCIES: Dict[str, Tuple[str, ...]] = {
     "qa": ("llm", "milvus"),
     "safety_exam": ("llm", "db"),
     "opreport": ("llm", "db"),
-    "interview": ("llm", "db"),
+    "critic": ("llm",),
+    "summary": ("llm",),
 }
 
 # 等不到闸门时的默认超时（秒）——超时快速失败，而不是无限排队

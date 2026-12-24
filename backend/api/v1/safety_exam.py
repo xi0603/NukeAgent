@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StrictInt
 from langgraph.types import Command
 from sqlalchemy import text
 
-from backend.agents.safety_exam.graph import build_safety_exam_graph
+from backend.agents.safety_exam.graph import get_safety_exam_graph
 from backend.dependencies import get_current_user, AsyncSessionLocal, require_examiner_or_admin
 from backend.core.memory import build_config
 from backend.core.logger import get_logger
@@ -21,13 +21,13 @@ from backend.core import file_store               # 上传文件落盘（任务 
 router = APIRouter()
 logger = get_logger(__name__)
 
-# 模块级编译图（只执行一次，避免每次请求重新编译）
+# 模块级编译图（进程内复用；与质量闸门共用同一实例，确保命中同一份 Checkpointer 状态）
 _graph = None  # 懒加载：等 lifespan 初始化完 checkpointer 后再编译（首次请求时）
 
 def _get_graph():
     global _graph
     if _graph is None:
-        _graph = build_safety_exam_graph()
+        _graph = get_safety_exam_graph()
     return _graph
 
 
@@ -309,6 +309,15 @@ async def get_my_submission(
     weak_points         = _wp if isinstance(_wp, list) else []
     weak_points_summary = row["weak_points_summary"] or ""
 
+    final_result = None
+    try:
+        from backend.core.quality_gate import get_audit_by_target, TARGET_SAFETY_EXAM
+        audit = await get_audit_by_target(TARGET_SAFETY_EXAM, submission_id)
+        if audit:
+            final_result = audit.get("final_result")
+    except Exception:                                # noqa: BLE001
+        pass
+
     return {
         "submission_id": submission_id,
         "status":        "published",
@@ -320,6 +329,7 @@ async def get_my_submission(
         },
         "weak_points":         weak_points,
         "weak_points_summary": weak_points_summary,
+        "final_result":        final_result,
     }
 
 
@@ -360,12 +370,32 @@ async def get_submission_review(
         detail={"operator_id": sv.get("operator_id", "")},
     )
 
+    quality_audit = None
+    try:
+        from backend.core.quality_gate import get_audit_by_target, TARGET_SAFETY_EXAM
+        audit = await get_audit_by_target(TARGET_SAFETY_EXAM, submission_id)
+        if audit:
+            quality_audit = {
+                "audit_id": audit["id"],
+                "status": audit["status"],
+                "verdict": audit["verdict"],
+                "reasonableness_score": audit["reasonableness_score"],
+                "confidence": audit["confidence"],
+                "critic_output": audit.get("critic_output"),
+                "human_decision": audit.get("human_decision"),
+                "final_result": audit.get("final_result"),
+                "error_msg": audit.get("error_msg"),
+            }
+    except Exception as qe:                          # noqa: BLE001
+        logger.warning("safety_exam.audit_read_failed", submission_id=submission_id, error=str(qe))
+
     return {
         "submission_id":       submission_id,
         "operator_id":          sv.get("operator_id", ""),
         "pre_review_summary":  sv.get("pre_review_summary", {}),
         "weak_points":         sv.get("weak_points", []),
         "weak_points_summary": sv.get("weak_points_summary", ""),
+        "quality_audit":       quality_audit,
     }
 
 # ── 辅助函数：从 DB 获取 thread_id ───────────────────────────
@@ -443,9 +473,34 @@ async def get_pending_reviews(
             "submitted_at":  row["submitted_at"].isoformat() if row["submitted_at"] else None,
             "pre_review":    pre_review,
             "weak_points":   weak_points[:3],  # 列表只显示前3条
+            "quality_audit": await _audit_brief("safety_exam", submission_id),
         })
 
     return {"items": items, "total": len(items)}
+
+
+async def _audit_brief(target_type: str, target_id: str):
+    """列表用质量审计摘要（评审状态/得分/主要质疑条数）。"""
+    try:
+        from backend.core.quality_gate import get_audit_by_target
+        audit = await get_audit_by_target(target_type, target_id)
+        if not audit:
+            return None
+        critic = audit.get("critic_output") or {}
+        return {
+            "audit_id": audit["id"],
+            "status": audit["status"],
+            "verdict": audit["verdict"],
+            "reasonableness_score": audit["reasonableness_score"],
+            "confidence": audit["confidence"],
+            "findings_count": len(critic.get("findings") or []),
+            "high_findings_count": sum(
+                1 for f in (critic.get("findings") or [])
+                if str((f or {}).get("severity", "")).lower() == "high"
+            ),
+        }
+    except Exception:                                # noqa: BLE001
+        return None
 
 
 class ModificationItem(BaseModel):
@@ -534,6 +589,29 @@ async def confirm_review(
 
     structured = result.get("structured_output", {}) or {}
 
+    # ── 人在环处理完成：结果汇总 Agent 产出最终结果并更新质量审计记录 ──
+    final_result = None
+    try:
+        from backend.core import quality_gate
+        audit = await quality_gate.finalize_after_human_confirm(
+            target_type=quality_gate.TARGET_SAFETY_EXAM,
+            target_id=submission_id,
+            operator_id=current_user["user_id"],
+            tenant_id=current_user["tenant_id"],
+            decision={**decision, "note": "考官人工确认批改结果"},
+            target_payload={
+                "final_score": structured.get("final_score", 0),
+                "full_score": structured.get("full_score", 0),
+                "score_rate": structured.get("score_rate", 0),
+                "weak_points": structured.get("weak_points", []),
+                "weak_points_summary": structured.get("weak_points_summary", ""),
+            },
+        )
+        final_result = (audit or {}).get("final_result")
+    except Exception as qg_err:                       # noqa: BLE001
+        logger.error("safety_exam.final_summary_failed", submission_id=submission_id,
+                     error=str(qg_err), exc_info=True)
+
     await write_audit(
         "safety_exam.confirm",
         user_id=current_user["user_id"],
@@ -558,6 +636,7 @@ async def confirm_review(
         "score_rate":          structured.get("score_rate", 0),
         "weak_points":         structured.get("weak_points", []),
         "weak_points_summary": structured.get("weak_points_summary", ""),
+        "final_result":        final_result,
     }
 
 
@@ -640,6 +719,82 @@ async def _run_safety_exam_job(payload: dict, meta: dict) -> None:
         raise
     else:
         file_store.delete_upload("safety_exam", submission_id, ".docx")
+        await _run_safety_exam_quality_gate(
+            submission_id, operator_id, tenant_id, is_final=is_final
+        )
+
+
+async def _run_safety_exam_quality_gate(
+    submission_id: str, operator_id: str, tenant_id: str, is_final: bool = True,
+) -> None:
+    """试卷批改完成（图停在考官确认 interrupt）后：质疑评审 → 合理自动放行 / 不合理转人工 → 汇总。"""
+    from backend.core import quality_gate
+
+    try:
+        graph = _get_graph()
+        snap = await graph.aget_state(build_config(operator_id, submission_id))
+        state_vals = (snap.values if snap else {}) or {}
+        pre_summary = state_vals.get("pre_review_summary") or {}
+        if not pre_summary:
+            # 图状态丢失（如进程重启后 MemorySaver 清空）：保守转人工
+            await quality_gate.ensure_pending_human(
+                quality_gate.TARGET_SAFETY_EXAM, submission_id, operator_id, tenant_id,
+                {}, "未读取到试卷批改状态（可能服务重启），请人工复核",
+            )
+            return
+
+        payload = {
+            "pre_review_summary": pre_summary,
+            "weak_points": state_vals.get("weak_points", []),
+            "weak_points_summary": state_vals.get("weak_points_summary", ""),
+        }
+        # 组卷原文节选：题号 + 题型 + 题干 + 标准答案 + 作答，供质疑评审核对证据
+        parsed = state_vals.get("parsed_questions", []) or []
+        source_lines = []
+        for q in parsed[:40]:
+            source_lines.append(
+                f"第{q.get('question_no', '?')}题[{q.get('question_type', '')}] "
+                f"题干：{str(q.get('content', ''))[:400]} "
+                f"标准答案：{str(q.get('correct_answer', ''))[:300]} "
+                f"作答：{str(q.get('operator_answer', ''))[:500]}"
+            )
+        source_text = "\n".join(source_lines)
+
+        audit = await quality_gate.run_quality_gate(
+            target_type=quality_gate.TARGET_SAFETY_EXAM,
+            target_id=submission_id,
+            operator_id=operator_id,
+            tenant_id=tenant_id,
+            payload=payload,
+            source_text=source_text,
+        )
+
+        if audit.get("status") == quality_gate.STATUS_PASSED and audit.get("final_result"):
+            # 评审合理 → 自动放行：恢复被 interrupt 的批改图，应用"通过"决定并发布结果
+            try:
+                published = await quality_gate.auto_confirm_safety_exam(submission_id, operator_id)
+                logger.info("safety_exam.auto_released", submission_id=submission_id,
+                            final_score=published.get("final_score"))
+            except Exception as pub_err:             # noqa: BLE001
+                logger.error("safety_exam.auto_release_publish_failed", submission_id=submission_id,
+                             error=str(pub_err), exc_info=True)
+                await quality_gate.mark_audit_pending_human(
+                    audit["id"], f"自动放行发布失败：{type(pub_err).__name__}: {pub_err}"
+                )
+        else:
+            logger.info("safety_exam.pending_human", submission_id=submission_id,
+                        audit_id=audit.get("id"))
+    except Exception as qg_err:                      # noqa: BLE001
+        logger.error("safety_exam.quality_gate_failed", submission_id=submission_id,
+                     error=str(qg_err), exc_info=True)
+        try:
+            await quality_gate.ensure_pending_human(
+                quality_gate.TARGET_SAFETY_EXAM, submission_id, operator_id, tenant_id,
+                {}, f"质量闸门异常：{type(qg_err).__name__}: {qg_err}",
+            )
+        except Exception:                            # noqa: BLE001
+            logger.error("safety_exam.ensure_pending_human_failed", submission_id=submission_id,
+                         exc_info=True)
 
 
 register_job_handler("safety_exam.grade", _run_safety_exam_job)

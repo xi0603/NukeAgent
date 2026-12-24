@@ -368,7 +368,7 @@ class KnowledgeBaseClient:
             expr += f' and course_id == "{course_id}"'
         return expr
 if __name__ == '__main__':
-    # bge_model = BGEMEmbedder(model_path = "./models/embedding/bge-m3")
+    # bge_model = BGEMEmbedder(model_path = "/Users/ligang/Desktop/LiveNukeAgent/backend/models/embedding/bge-m3")
     # # 验证设备
     # device = next(bge_model._model.model.parameters()).device
     model = BGEMEmbedder.get_instance()
@@ -378,7 +378,7 @@ if __name__ == '__main__':
     print(f'results[0]: {results[0]}')
 
     from scripts.build_knowledge_base import load_document,split_documents, embed_chunks
-    # file_path = "samples/sample2.md"
+    # file_path = "/Users/ligang/Desktop/LiveNukeAgent/samples/sample2.md"
     # # 加载文档
     # docs = load_document(file_path)
     # # 切分文档
